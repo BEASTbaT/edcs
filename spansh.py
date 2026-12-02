@@ -91,8 +91,15 @@ def search_candidates(
     require_elw: bool = False,
     cancel_event: threading.Event | None = None,
     progress=None,
+    populated_ly: tuple[float, float] = (0.0, CLAIM_RANGE_LY),
 ) -> list[dict]:
     """Return raw search hits for claimable systems near ``reference_system``.
+
+    ``populated_ly`` bounds the distance to the nearest inhabited system. The
+    default finds directly claimable systems; bridge mode passes
+    (CLAIM_RANGE_LY, CLAIM_RANGE_LY * (max_bridges + 1)) to find systems that
+    are only reachable by bridging. The lower bound is exclusive when above
+    zero, so a system exactly 15 LY out counts as directly claimable.
 
     A candidate is: population 0, not colonised, not being colonised, no
     permit required, within CLAIM_RANGE_LY of an inhabited system, and free
@@ -109,7 +116,7 @@ def search_candidates(
             "needs_permit": {"value": False},
             "nearest_populated_distance": {
                 "comparison": "<=>",
-                "value": [0, CLAIM_RANGE_LY],
+                "value": [populated_ly[0], populated_ly[1]],
             },
             # Spansh only honours the "<=>" (range) comparison here.
             "body_count": {"comparison": "<=>",
@@ -140,6 +147,8 @@ def search_candidates(
         for hit in page_hits:
             if not is_truly_unclaimed(hit):
                 continue
+            if populated_ly[0] > 0 and (hit.get("nearest_populated_distance") or 0) <= populated_ly[0]:
+                continue
             if require_anomalous and not anomalous_stars(hit):
                 continue
             if require_elw and not has_elw(hit):
@@ -153,6 +162,41 @@ def search_candidates(
         payload["page"] += 1
 
     return results[:max_results]
+
+
+def neighbours(system: str, radius_ly: float = CLAIM_RANGE_LY, size: int = 100) -> list[dict]:
+    """Systems within ``radius_ly`` of ``system`` (the system itself
+    included), closest-to-populated-space first. No population filter, so
+    the caller also sees colonies and claims in progress nearby. Sorting by
+    nearest_populated_distance means a capped page keeps the systems most
+    useful as bridges."""
+    _throttled_wait()
+    resp = _session.post(
+        f"{BASE_URL}/systems/search",
+        json={
+            "filters": {"distance": {"min": "0", "max": str(radius_ly)}},
+            "sort": [{"nearest_populated_distance": {"direction": "asc"}}],
+            "size": size,
+            "page": 0,
+            "reference_system": system,
+        },
+        timeout=30,
+    )
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh neighbour search failed for {system} "
+                          f"(HTTP {resp.status_code}): {resp.text[:200]}")
+    data = resp.json()
+    if "error" in data:
+        raise SpanshError(f"Spansh neighbour search error for {system}: {data['error']}")
+    return data.get("results", [])
+
+
+def bridge_plotter_url(source: str, destination: str) -> str:
+    """Spansh's own colonisation bridge plotter, pre-filled. Its routes are
+    queued server-side and can take minutes, so the app only links to it."""
+    from urllib.parse import urlencode
+    return ("https://spansh.co.uk/colonisation/load?"
+            + urlencode({"source": source, "destination": destination}))
 
 
 def resolve_system_names(id64s: list[int]) -> dict[int, str]:

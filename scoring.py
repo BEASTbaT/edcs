@@ -18,10 +18,19 @@ inhabited system) are enforced by the search filters, not scored here.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-SCOOPABLE_CLASSES = ("O", "B", "A", "F", "G", "K", "M")
+# Main-sequence KGBFOAM stars are scoopable. Spansh subtypes look like
+# "M (Red dwarf) Star" / "K (Yellow-Orange giant) Star"; matching the
+# "<class> (" prefix keeps out white dwarfs, neutron stars, black holes,
+# brown dwarfs and lookalikes such as "MS-type Star".
+_SCOOPABLE_RE = re.compile(r"^[OBAFGKM] \(")
+
+
+def is_scoopable(subtype: str) -> bool:
+    return bool(_SCOOPABLE_RE.match(subtype or ""))
 
 RING_TYPE_POINTS = {"Metallic": 10.0, "Metal Rich": 7.0, "Icy": 5.0, "Rocky": 2.0}
 RESERVE_MULT = {
@@ -132,10 +141,7 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
         main = min(stars, key=lambda s: s.get("distanceToArrival") or s.get("distance_to_arrival") or 0)
     if main:
         result.main_star = main.get("subType") or main.get("subtype") or "?"
-        # Spectral classes O B A F G K M are scoopable; white dwarfs (D*),
-        # neutron stars, black holes and brown dwarfs (L/T/Y) are not.
-        first = result.main_star[:1].upper()
-        result.scoopable = first in SCOOPABLE_CLASSES and not result.main_star.startswith(("D", "Neutron", "Black"))
+        result.scoopable = is_scoopable(result.main_star)
         if result.scoopable:
             _add(result, f"Scoopable main star ({result.main_star})", SCOOPABLE_STAR_POINTS)
 

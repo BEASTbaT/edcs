@@ -47,6 +47,45 @@ Windows SmartScreen may warn about an unrecognised app the first time it runs
 4. The top candidates get a full system lookup (rings, reserve levels,
    landability, bio/geo signals) and a meta score.
 
+## Bridge mode
+
+Set **Find: Bridge targets** and a **Max bridges** count to look past the
+15 LY claim range. A system further out can only be reached by *bridging*:
+claim a system within range, build the cheapest primary port (an outpost,
+29+ Cutter loads, 4-week limit), claim the next system from its new
+colonisation contact, and repeat until the target is in range.
+
+- The search keeps claimable systems more than 15 LY and at most
+  15 × (max bridges + 1) LY from inhabited space, scored with the same meta
+  as direct claims.
+- For the top 15 by score the app plans a route (`bridging.py`): it works
+  backwards from the target with 15 LY neighbour searches on Spansh, keeping
+  only claimable systems that are close enough to populated space for the
+  chain to close. Selecting any other row plans its route on demand.
+- Each bridge system gets a 0–10 **bridge score**: scoopable main star (4),
+  compact star layout (4; the primary port's slot is fixed by the game and
+  could sit at a far companion star), and bodies worth keeping later (2).
+- **Bridges** shows `≥n` (straight-line minimum) until a route is planned,
+  then the real count, or `✗` if no chain within the limit was found.
+- ⚠ flags a claim in progress within 15 LY of the target (someone may be
+  bridging toward it) and hops of 14.9 LY or more (confirm in-game).
+- **Copy beacon system** copies where the first claim is bought, **Copy
+  first bridge** the first system to claim, and **Spansh bridge plotter**
+  opens Spansh's own plotter pre-filled as a cross-check (it is queued
+  server-side and can take a few minutes, so the app doesn't call it).
+
+Limits: Spansh's "nearest populated" also counts inhabited systems outside
+the bubble (Colonia etc.) that have no colonisation contact, so bridge
+counts are only trustworthy for searches around the bubble.
+
+## Tests
+
+```bash
+python3 -m unittest discover tests
+```
+
+Offline tests for the route planner against a fake galaxy.
+
 ## The scoring meta
 
 | Factor | Why it matters |
