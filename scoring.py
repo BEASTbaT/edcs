@@ -73,7 +73,7 @@ class SystemScore:
     distance: float                # LY from reference system
     nearest_populated: float       # LY to nearest inhabited system
     nearest_populated_name: str = ""  # where to pick up the claim/beacon
-    score: float = 0.0
+    score: float | None = 0.0      # None: bridge mode, no route found
     body_count: int = 0
     landable_count: int = 0
     ringed_bodies: int = 0
@@ -88,6 +88,11 @@ class SystemScore:
     median_arrival_ls: float = 0.0
     breakdown: list[tuple[str, float]] = field(default_factory=list)
     detailed: bool = False         # True once scored from a full dump
+    # Bridge mode (see bridging.apply_bridge_cost): score = base * factor.
+    base_score: float = 0.0        # meta score before any bridge cost
+    bridges: int | None = None     # planned count, or the minimum if estimated
+    bridge_factor: float = 1.0
+    bridge_estimate: bool = False  # True until a route has been planned
 
     @property
     def spansh_url(self) -> str:
@@ -208,5 +213,6 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
 
     result.ring_summary = ", ".join(sorted(set(ring_bits))) or "—"
     result.score = round(result.score, 1)
+    result.base_score = result.score
     result.breakdown.sort(key=lambda kv: -kv[1])
     return result

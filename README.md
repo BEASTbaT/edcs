@@ -57,14 +57,21 @@ colonisation contact, and repeat until the target is in range.
 
 - The search keeps claimable systems more than 15 LY and at most
   15 × (max bridges + 1) LY from inhabited space, scored with the same meta
-  as direct claims.
-- For the top 15 by score the app plans a route (`bridging.py`): it works
-  backwards from the target with 15 LY neighbour searches on Spansh, keeping
-  only claimable systems that are close enough to populated space for the
-  chain to close. Selecting any other row plans its route on demand.
+  as direct claims (shown as **Base**).
+- The app plans routes (`bridging.py`): it works backwards from the target
+  with 15 LY neighbour searches on Spansh, keeping only claimable systems
+  that are close enough to populated space for the chain to close. Selecting
+  any unplanned row plans its route on demand.
 - Each bridge system gets a 0–10 **bridge score**: scoopable main star (4),
   compact star layout (4; the primary port's slot is fixed by the game and
   could sit at a far companion star), and bodies worth keeping later (2).
+- **Score** = base × (1 − cost)^bridges, where the cost per bridge runs from
+  12% (bridge score 10) to 20% (bridge score 0): each bridge is another
+  outpost to haul and another 4-week build before the real claim. Until a
+  route is planned the score shows as `≤x`, a best case (fewest possible
+  bridges, perfect ones). Routes are planned best-first until the top 15
+  rows all have real scores, so no unplanned system can be hiding above
+  them. Unreachable targets show `—` and sink to the bottom.
 - **Bridges** shows `≥n` (straight-line minimum) until a route is planned,
   then the real count, or `✗` if no chain within the limit was found.
 - ⚠ flags a claim in progress within 15 LY of the target (someone may be
@@ -99,7 +106,7 @@ Offline tests for the route planner against a fake galaxy.
 | Scoopable main star | Fuel-scooping QoL for the hundreds of hauling runs |
 | Compact layout (median distance to arrival) | Less supercruise per hauling trip |
 
-Click a row for the full score breakdown; click column headers to sort;
+Click a row for the claim-route diagram and full score breakdown; click column headers to sort;
 double-click a row (or use the buttons) to open the system in Spansh, Inara,
 or EDSM. "Copy name" puts the system name on the clipboard for the in-game
 galaxy map. The **Beacon pickup** column shows the nearest inhabited system —

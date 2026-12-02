@@ -4,8 +4,8 @@
 Finds claimable systems near a reference system via the Spansh API and ranks
 them by colonization-meta value (building slots, rings, high-value worlds,
 signals, layout). Bridge mode instead finds systems beyond the 15 LY claim
-range and plans the chain of bridge outposts needed to reach them.
-Run with:  python3 app.py
+range, plans the chain of bridge outposts needed to reach them, and discounts
+their score per bridge. Run with:  python3 app.py
 """
 
 from __future__ import annotations
@@ -15,33 +15,47 @@ import re
 import threading
 import tkinter as tk
 import webbrowser
+from collections import OrderedDict
 from tkinter import messagebox, ttk
 
 import bridging
 import scoring
 import spansh
+import theme
+from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
-ROUTE_PLAN_LIMIT = 15    # bridge mode: top-N targets get a route planned up front
+ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
+ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
 EDGE_HOP_LY = 14.9       # hops at least this long are flagged to check in-game
 
+
+def on_edge(hop_ly: float) -> bool:
+    """Judged on the one-decimal value shown, so a hop labelled 14.9 is flagged."""
+    return round(hop_ly, 1) >= EDGE_HOP_LY
+
+
 COLUMNS = {
-    "score": ("Score", 70, "e"),
-    "name": ("System", 180, "w"),
-    "distance": ("Dist (LY)", 75, "e"),
-    "bridges": ("Bridges", 65, "center"),
-    "bodies": ("Bodies", 60, "e"),
-    "landable": ("Landable", 70, "e"),
-    "rings": ("Rings", 190, "w"),
-    "hv": ("High-value worlds", 150, "w"),
-    "anomaly": ("Anomalies", 130, "w"),
-    "bio": ("Bio", 45, "e"),
-    "star": ("Main star", 130, "w"),
-    "median_ls": ("Median ls", 80, "e"),
-    "claim": ("Beacon pickup (LY)", 180, "w"),
-    "route": ("Bridge route", 230, "w"),
+    "score": ("SCORE", 80, "e"),
+    "bridges": ("BRIDGES", 75, "center"),
+    "name": ("SYSTEM", 200, "w"),
+    "distance": ("DIST LY", 75, "e"),
+    "base": ("BASE", 70, "e"),
+    "bodies": ("BODIES", 65, "e"),
+    "landable": ("LAND", 55, "e"),
+    "rings": ("RINGS", 190, "w"),
+    "hv": ("HIGH-VALUE WORLDS", 160, "w"),
+    "anomaly": ("ANOMALIES", 120, "w"),
+    "bio": ("BIO", 45, "e"),
+    "star": ("MAIN STAR", 140, "w"),
+    "median_ls": ("MEDIAN LS", 85, "e"),
+    "claim": ("BEACON PICKUP (LY)", 200, "w"),
+    "route": ("BRIDGE ROUTE", 260, "w"),
 }
-BRIDGE_ONLY_COLUMNS = ("bridges", "route")
+BRIDGE_ONLY_COLUMNS = ("bridges", "base", "route")
+NUMERIC_COLUMNS = ("score", "distance", "base", "bodies", "landable", "bio",
+                   "median_ls", "claim", "bridges")
+ASCENDING_FIRST = ("bridges", "distance")  # fewest / nearest first reads better
 
 MODE_DIRECT = "direct"
 MODE_BRIDGE = "bridge"
@@ -51,8 +65,9 @@ class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("ED Colonization Finder")
-        self.geometry("1360x820")
-        self.minsize(1040, 600)
+        self.geometry("1400x900")
+        self.minsize(1100, 680)
+        self.fonts = theme.apply(self)
 
         self.results: dict[str, scoring.SystemScore] = {}
         self.hits: dict[str, dict] = {}                     # raw search hits by iid
@@ -66,164 +81,255 @@ class App(tk.Tk):
         self.worker: threading.Thread | None = None
         self.cancel_event = threading.Event()
         self.msg_queue: queue.Queue = queue.Queue()
+        self._sort_state = ("score", True)
 
+        self._build_header()
         self._build_controls()
-        self._build_table()
-        self._build_detail()
+        self._build_body()
         self._build_statusbar()
+        self._on_mode_change()
         self._apply_mode_columns(MODE_DIRECT)
+        self._show_detail(None)
         self.after(100, self._poll_queue)
 
     # ------------------------------------------------------------- layout --
-    def _build_controls(self) -> None:
-        frame = ttk.Frame(self, padding=(10, 8))
-        frame.pack(fill="x")
-        top = ttk.Frame(frame)  # own frame so row two's width can't stretch it
-        top.pack(fill="x")
+    def _build_header(self) -> None:
+        hdr = ttk.Frame(self, padding=(16, 12, 16, 4))
+        hdr.pack(fill="x")
+        left = ttk.Frame(hdr)
+        left.pack(side="left")
+        ttk.Label(left, text="COLONIZATION FINDER", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(left, text="Elite Dangerous claim & bridge scout  ·  live data from Spansh",
+                  style="Muted.TLabel").pack(anchor="w")
 
-        ttk.Label(top, text="Reference system:").grid(row=0, column=0, sticky="w")
-        self.ref_var = tk.StringVar(value="Sol")
-        ttk.Entry(top, textvariable=self.ref_var, width=24).grid(row=0, column=1, padx=(4, 16))
-
-        ttk.Label(top, text="Search radius (LY):").grid(row=0, column=2, sticky="w")
-        self.radius_var = tk.StringVar(value="150")
-        ttk.Spinbox(top, from_=10, to=2000, increment=10, textvariable=self.radius_var,
-                    width=7).grid(row=0, column=3, padx=(4, 16))
-
-        ttk.Label(top, text="Bodies:").grid(row=0, column=4, sticky="w")
-        self.min_bodies_var = tk.StringVar(value="10")
-        ttk.Spinbox(top, from_=1, to=999, textvariable=self.min_bodies_var,
-                    width=4).grid(row=0, column=5, padx=(4, 2))
-        ttk.Label(top, text="–").grid(row=0, column=6)
-        self.max_bodies_var = tk.StringVar(value="999")
-        ttk.Spinbox(top, from_=1, to=999, textvariable=self.max_bodies_var,
-                    width=4).grid(row=0, column=7, padx=(2, 16))
-
-        ttk.Label(top, text="Candidates:").grid(row=0, column=8, sticky="w")
-        self.max_results_var = tk.StringVar(value="200")
-        ttk.Spinbox(top, from_=50, to=1000, increment=50, textvariable=self.max_results_var,
-                    width=6).grid(row=0, column=9, padx=(4, 16))
-
-        mode_row = ttk.Frame(frame)
-        mode_row.pack(fill="x", pady=(8, 0))
-
-        self.cancel_btn = ttk.Button(mode_row, text="Cancel", command=self.cancel_search,
-                                     state="disabled")
-        self.cancel_btn.pack(side="right")
-        self.search_btn = ttk.Button(mode_row, text="Search", command=self.start_search)
-        self.search_btn.pack(side="right", padx=(4, 4))
-
-        ttk.Label(mode_row, text="Find:").pack(side="left")
         self.mode_var = tk.StringVar(value=MODE_DIRECT)
-        ttk.Radiobutton(mode_row, text="Direct claims (within 15 LY)",
-                        variable=self.mode_var, value=MODE_DIRECT,
-                        command=self._on_mode_change).pack(side="left", padx=(6, 10))
-        ttk.Radiobutton(mode_row, text="Bridge targets (out of range)",
-                        variable=self.mode_var, value=MODE_BRIDGE,
-                        command=self._on_mode_change).pack(side="left", padx=(0, 14))
-        ttk.Label(mode_row, text="Max bridges:").pack(side="left")
-        self.max_bridges_var = tk.StringVar(value="3")
-        self.max_bridges_spin = ttk.Spinbox(mode_row, from_=1, to=10,
-                                            textvariable=self.max_bridges_var, width=4)
-        self.max_bridges_spin.pack(side="left", padx=(4, 20))
+        seg = ttk.Frame(hdr)
+        seg.pack(side="right", anchor="s", pady=(0, 2))
+        for text, value in (("DIRECT CLAIMS", MODE_DIRECT), ("BRIDGE TARGETS", MODE_BRIDGE)):
+            ttk.Radiobutton(seg, text=text, value=value, variable=self.mode_var,
+                            style="Segment.TRadiobutton",
+                            command=self._on_mode_change).pack(side="left")
 
+    def _field(self, parent, label: str) -> ttk.Frame:
+        box = ttk.Frame(parent, style="Card.TFrame")
+        box.pack(side="left", padx=(0, 18), anchor="s")
+        lbl = ttk.Label(box, text=label, style="Section.TLabel")
+        lbl.pack(anchor="w", pady=(0, 3))
+        box.label = lbl  # type: ignore[attr-defined]
+        return box
+
+    def _build_controls(self) -> None:
+        card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
+        card.pack(fill="x", padx=16, pady=(8, 0))
+        row = ttk.Frame(card, style="Card.TFrame")
+        row.pack(fill="x")
+
+        box = self._field(row, "REFERENCE SYSTEM")
+        self.ref_var = tk.StringVar(value="Sol")
+        ref_entry = ttk.Entry(box, textvariable=self.ref_var, width=26)
+        ref_entry.pack()
+        ref_entry.bind("<Return>", lambda _e: self.start_search())
+
+        box = self._field(row, "RADIUS LY")
+        self.radius_var = tk.StringVar(value="150")
+        ttk.Spinbox(box, from_=10, to=2000, increment=10, textvariable=self.radius_var,
+                    width=6).pack()
+
+        box = self._field(row, "BODIES")
+        inner = ttk.Frame(box, style="Card.TFrame")
+        inner.pack()
+        self.min_bodies_var = tk.StringVar(value="10")
+        ttk.Spinbox(inner, from_=1, to=999, textvariable=self.min_bodies_var,
+                    width=4).pack(side="left")
+        ttk.Label(inner, text=" – ", style="CardMuted.TLabel").pack(side="left")
+        self.max_bodies_var = tk.StringVar(value="999")
+        ttk.Spinbox(inner, from_=1, to=999, textvariable=self.max_bodies_var,
+                    width=4).pack(side="left")
+
+        box = self._field(row, "CANDIDATES")
+        self.max_results_var = tk.StringVar(value="200")
+        ttk.Spinbox(box, from_=50, to=1000, increment=50, textvariable=self.max_results_var,
+                    width=5).pack()
+
+        self.bridges_box = self._field(row, "MAX BRIDGES")
+        self.max_bridges_var = tk.StringVar(value="3")
+        self.max_bridges_spin = ttk.Spinbox(self.bridges_box, from_=1, to=10,
+                                            textvariable=self.max_bridges_var, width=4)
+        self.max_bridges_spin.pack()
+
+        box = self._field(row, "ONLY")
+        inner = ttk.Frame(box, style="Card.TFrame")
+        inner.pack()
         self.anomalous_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(mode_row, text="Only anomalous (NS/BH/WD/WR)",
-                        variable=self.anomalous_var).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(inner, text="Anomalous stars", variable=self.anomalous_var
+                        ).pack(side="left", padx=(0, 10))
         self.elw_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(mode_row, text="Only ELW",
-                        variable=self.elw_var).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(inner, text="Earth-like world", variable=self.elw_var).pack(side="left")
+        inner.pack_configure(pady=(4, 4))  # line up with the taller entry fields
+
+        self.cancel_btn = ttk.Button(row, text="Cancel", command=self.cancel_search,
+                                     state="disabled")
+        self.cancel_btn.pack(side="right", anchor="s")
+        self.search_btn = ttk.Button(row, text="SEARCH", style="Accent.TButton",
+                                     command=self.start_search)
+        self.search_btn.pack(side="right", anchor="s", padx=(0, 6))
 
         self.hint_var = tk.StringVar()
-        hint = ttk.Label(frame, textvariable=self.hint_var, foreground="#888",
+        hint = ttk.Label(card, textvariable=self.hint_var, style="CardMuted.TLabel",
                          justify="left")
-        hint.pack(fill="x", pady=(6, 0))
-        frame.bind("<Configure>",
-                   lambda e: hint.configure(wraplength=max(e.width - 20, 300)))
-        self._on_mode_change()
+        hint.pack(fill="x", pady=(10, 0))
+        card.bind("<Configure>", lambda e: hint.configure(wraplength=max(e.width - 30, 300)))
+
+        self.bind("<Escape>", lambda _e: self.cancel_search() if self._busy() else None)
+
+    def _build_body(self) -> None:
+        panes = ttk.PanedWindow(self, orient="vertical")
+        panes.pack(fill="both", expand=True, padx=16, pady=(10, 0))
+
+        # --- results
+        results = ttk.Frame(panes, style="Card.TFrame", padding=(10, 8, 10, 10))
+        top = ttk.Frame(results, style="Card.TFrame")
+        top.pack(fill="x", pady=(0, 6))
+        ttk.Label(top, text="RESULTS", style="Section.TLabel").pack(side="left")
+        self.summary_var = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.summary_var, style="CardMuted.TLabel").pack(side="right")
+
+        table = ttk.Frame(results, style="Card.TFrame")
+        table.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(table, columns=list(COLUMNS), show="headings",
+                                 selectmode="browse")
+        for key, (label, width, anchor) in COLUMNS.items():
+            self.tree.heading(key, text=label, anchor=anchor if anchor != "e" else "e",
+                              command=lambda k=key: self._on_heading(k))
+            self.tree.column(key, width=width, minwidth=40, anchor=anchor,
+                             stretch=(key in ("rings", "hv", "route")))
+        vsb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+
+        self.tree.tag_configure("stripe_a", background=theme.STRIPE_A)
+        self.tree.tag_configure("stripe_b", background=theme.STRIPE_B)
+        self.tree.tag_configure("top", foreground=theme.ACCENT)
+        self.tree.tag_configure("race", foreground=theme.WARN)
+        self.tree.tag_configure("dim", foreground=theme.FAINT)
+        self.tree.tag_configure("estimate", font=self.fonts.italic)
+
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
+        self.tree.bind("<Control-c>", lambda _e: self._copy_name())
+        panes.add(results, weight=3)
+
+        # --- details
+        details = ttk.Frame(panes, style="Card.TFrame", padding=(10, 8, 10, 10))
+        head = ttk.Frame(details, style="Card.TFrame")
+        head.pack(fill="x")
+        ttk.Label(head, text="CLAIM ROUTE", style="Section.TLabel").pack(side="left")
+
+        # One toolbar row instead of a button column: fits at any scaling and
+        # leaves the detail text the full width.
+        actions = ttk.Frame(head, style="Card.TFrame")
+        actions.pack(side="right")
+        for group, buttons in (
+            ("COPY", (("Name", self._copy_name),
+                      ("Start system", self._copy_beacon_name),
+                      ("First bridge", self._copy_first_bridge))),
+            ("OPEN", (("Spansh", lambda: self._open_link("spansh")),
+                      ("Bridge plotter", self._open_bridge_plotter),
+                      ("Raven", lambda: self._open_link("raven")),
+                      ("Inara", lambda: self._open_link("inara")),
+                      ("EDSM", lambda: self._open_link("edsm")))),
+        ):
+            ttk.Label(actions, text=group, style="Section.TLabel").pack(side="left",
+                                                                         padx=(14, 6))
+            for text, cmd in buttons:
+                ttk.Button(actions, text=text, style="Small.TButton",
+                           command=cmd).pack(side="left", padx=2)
+
+        self.route_view = RouteView(details, self.fonts)
+        self.route_view.pack(fill="x", pady=(4, 6))
+        tk.Frame(details, height=1, background=theme.BORDER).pack(fill="x", pady=(0, 8))
+
+        lower = ttk.Frame(details, style="Card.TFrame")
+        lower.pack(fill="both", expand=True)
+
+        self.detail_text = tk.Text(
+            lower, height=9, wrap="word", state="disabled", relief="flat", borderwidth=0,
+            background=theme.SURFACE, foreground=theme.TEXT, font=self.fonts.base,
+            insertbackground=theme.TEXT, selectbackground=theme.ACCENT_DIM,
+            highlightthickness=0, padx=4, pady=2, spacing1=1, spacing3=1)
+        dsb = ttk.Scrollbar(lower, orient="vertical", command=self.detail_text.yview)
+        self.detail_text.configure(yscrollcommand=dsb.set)
+        dsb.pack(side="right", fill="y")
+        self.detail_text.pack(side="left", fill="both", expand=True)
+        t = self.detail_text
+        t.tag_configure("title", font=self.fonts.big, foreground=theme.TEXT)
+        t.tag_configure("muted", foreground=theme.MUTED)
+        t.tag_configure("faint", foreground=theme.FAINT)
+        t.tag_configure("section", font=self.fonts.heading, foreground=theme.FAINT,
+                        spacing1=10, spacing3=3)
+        t.tag_configure("score", font=self.fonts.big, foreground=theme.ACCENT)
+        t.tag_configure("bold", font=self.fonts.bold)
+        t.tag_configure("mono", font=self.fonts.mono)
+        t.tag_configure("bar", font=self.fonts.mono, foreground=theme.ACCENT)
+        t.tag_configure("neg", font=self.fonts.mono, foreground=theme.BAD)
+        t.tag_configure("warn", foreground=theme.WARN)
+        t.tag_configure("good", foreground=theme.GOOD)
+        t.tag_configure("bad", foreground=theme.BAD)
+        t.tag_configure("info", foreground=theme.INFO)
+        t.tag_configure("indent", lmargin1=22, lmargin2=22)
+        panes.add(details, weight=2)
+
+        # Initial split favours the table; the sash stays draggable.
+        def place_sash(_e=None) -> None:
+            height = panes.winfo_height()
+            if height > 200:
+                panes.sashpos(0, int(height * 0.55))
+                panes.unbind("<Map>")
+        panes.bind("<Map>", lambda _e: self.after(50, place_sash))
+
+    def _build_statusbar(self) -> None:
+        bar = ttk.Frame(self, style="Status.TFrame", padding=(16, 5))
+        bar.pack(fill="x", pady=(10, 0))
+        self.status_var = tk.StringVar(value="Ready. Enter a reference system and hit Search.")
+        ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel").pack(side="left")
+        self.progress = ttk.Progressbar(bar, length=260, mode="determinate",
+                                        style="Accent.Horizontal.TProgressbar")
+        self.progress.pack(side="right")
 
     def _on_mode_change(self) -> None:
         bridge = self.mode_var.get() == MODE_BRIDGE
         self.max_bridges_spin.config(state="normal" if bridge else "disabled")
-        common = ("unpopulated, unclaimed, no stations/factions (fleet carriers "
+        self.bridges_box.label.configure(  # type: ignore[attr-defined]
+            foreground=theme.ACCENT if bridge else theme.FAINT)
+        common = ("unpopulated, unclaimed, no stations or factions (fleet carriers "
                   "ignored), no permit")
         if bridge:
             self.hint_var.set(
-                f"Bridge targets: {common}, more than {spansh.CLAIM_RANGE_LY:.0f} LY "
-                "from inhabited space but reachable with the chosen number of bridge "
-                f"outposts. Routes are planned for the top {ROUTE_PLAN_LIMIT}; "
-                "select any other row to plan its route.")
+                f"Bridge targets: {common}; more than {spansh.CLAIM_RANGE_LY:.0f} LY from "
+                "inhabited space but reachable within the bridge limit. Score = base × "
+                f"{1 - bridging.BRIDGE_COST_MIN:.2f}–{1 - bridging.BRIDGE_COST_MAX:.2f} "
+                "per bridge (better bridge systems cost less). Routes are planned best-"
+                f"first until the top {ROUTE_PLAN_TARGET} are real; ≤ marks a best-case "
+                "score whose route isn't planned yet (select the row to plan it).")
         else:
             self.hint_var.set(
-                f"Hard filters applied automatically: {common}, within "
-                f"{spansh.CLAIM_RANGE_LY:.0f} LY of an inhabited system (claimable).")
+                f"Direct claims: {common}; within {spansh.CLAIM_RANGE_LY:.0f} LY of an "
+                "inhabited system, so claimable right now. Enter runs the search, Esc "
+                "cancels, double-click opens Spansh.")
 
     def _apply_mode_columns(self, mode: str) -> None:
         if mode == MODE_BRIDGE:
             self.tree["displaycolumns"] = list(COLUMNS)
-            self.tree.heading("claim", text="Nearest populated (LY)")
+            self.tree.heading("claim", text="NEAREST POPULATED (LY)")
         else:
             self.tree["displaycolumns"] = [c for c in COLUMNS
                                            if c not in BRIDGE_ONLY_COLUMNS]
             self.tree.heading("claim", text=COLUMNS["claim"][0])
-
-    def _build_table(self) -> None:
-        wrapper = ttk.Frame(self, padding=(10, 0))
-        wrapper.pack(fill="both", expand=True)
-
-        self.tree = ttk.Treeview(wrapper, columns=list(COLUMNS), show="headings",
-                                 selectmode="browse")
-        for key, (label, width, anchor) in COLUMNS.items():
-            self.tree.heading(key, text=label,
-                              command=lambda k=key: self._sort_by(k))
-            self.tree.column(key, width=width, anchor=anchor,
-                             stretch=(key in ("rings", "hv", "route")))
-
-        vsb = ttk.Scrollbar(wrapper, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        vsb.pack(side="right", fill="y")
-
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
-        self._sort_state = ("score", True)
-
-    def _build_detail(self) -> None:
-        frame = ttk.LabelFrame(self, text="System details", padding=8)
-        frame.pack(fill="x", padx=10, pady=(6, 0))
-
-        self.detail_text = tk.Text(frame, height=12, wrap="word", state="disabled",
-                                   relief="flat", background=self.cget("background"))
-        dsb = ttk.Scrollbar(frame, orient="vertical", command=self.detail_text.yview)
-        self.detail_text.configure(yscrollcommand=dsb.set)
-        self.detail_text.pack(side="left", fill="both", expand=True)
-        dsb.pack(side="left", fill="y")
-
-        btns = ttk.Frame(frame)
-        btns.pack(side="right", fill="y", padx=(8, 0))
-        ttk.Button(btns, text="Copy name", command=self._copy_name).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Copy beacon system",
-                   command=self._copy_beacon_name).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Copy first bridge",
-                   command=self._copy_first_bridge).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Spansh bridge plotter",
-                   command=self._open_bridge_plotter).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Open in Raven Colonial",
-                   command=lambda: self._open_link("raven")).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Open in Spansh",
-                   command=lambda: self._open_link("spansh")).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Open in Inara",
-                   command=lambda: self._open_link("inara")).pack(fill="x", pady=2)
-        ttk.Button(btns, text="Open in EDSM",
-                   command=lambda: self._open_link("edsm")).pack(fill="x", pady=2)
-
-    def _build_statusbar(self) -> None:
-        bar = ttk.Frame(self, padding=(10, 6))
-        bar.pack(fill="x")
-        self.status_var = tk.StringVar(value="Ready. Enter a reference system and hit Search.")
-        ttk.Label(bar, textvariable=self.status_var).pack(side="left")
-        self.progress = ttk.Progressbar(bar, length=260, mode="determinate")
-        self.progress.pack(side="right")
 
     # -------------------------------------------------------------- search --
     def _busy(self) -> bool:
@@ -258,7 +364,9 @@ class App(tk.Tk):
         self._nb_cache.clear()
         self.result_mode = mode
         self.result_max_bridges = max_bridges
+        self._sort_state = ("score", True)
         self._apply_mode_columns(mode)
+        self._update_summary()
         self._show_detail(None)
         self._start_worker(self._search_worker,
                            ref, radius, min_bodies, max_bodies, max_results,
@@ -341,34 +449,58 @@ class App(tk.Tk):
                 scored.append(score)
                 q.put(("row", score, hit))
 
-            summary = (f"{len(hits)} candidates, {len(dumps)} fully scored")
+            summary = f"{len(hits)} candidates, {len(dumps)} fully scored"
             if bridge and not self.cancel_event.is_set():
-                top = sorted(scored, key=lambda s: -s.score)[:ROUTE_PLAN_LIMIT]
-                hit_by_id = {h["id64"]: h for h in hits}
-                planned = failed = 0
-                for i, s in enumerate(top, 1):
-                    q.put(("status", f"Planning bridge routes {i}/{len(top)}: {s.name}…"))
-                    q.put(("progress", i - 1, len(top)))
-                    try:
-                        plan = bridging.plan_route(
-                            hit_by_id[s.id64], max_bridges, self._neighbours,
-                            spansh.resolve_system_names, self.cancel_event)
-                    except spansh.SpanshError:
-                        failed += 1  # left unplanned; selecting the row retries
-                        continue
-                    q.put(("route", str(s.id64), plan))
-                    planned += 1
-                summary += f", {planned} routes planned (select others to plan)"
-                if failed:
-                    summary += f", {failed} failed on Spansh errors"
-            q.put(("done", f"Done — {summary}. Click a column to sort; "
-                           "double-click a row for Spansh."))
+                summary += self._plan_best_first(scored, hits, max_bridges)
+            q.put(("done", f"Done: {summary}."))
         except bridging.RouteCancelled:
             q.put(("done", "Route planning cancelled; select a row to plan its route."))
         except spansh.SpanshError as exc:
             q.put(("error", str(exc)))
         except Exception as exc:  # network failures, bad system name, ...
             q.put(("error", f"{type(exc).__name__}: {exc}"))
+
+    def _plan_best_first(self, scored: list[scoring.SystemScore], hits: list[dict],
+                         max_bridges: int) -> str:
+        """Plan routes in order of best-case score until the top
+        ROUTE_PLAN_TARGET reachable targets all have real routes: once the
+        next best case can't beat the Nth planned score, nothing unplanned
+        can reach the top N. Runs in the worker thread."""
+        q = self.msg_queue
+        hit_by_id = {h["id64"]: h for h in hits}
+
+        def best_case(s: scoring.SystemScore) -> float:
+            return s.base_score * bridging.bridge_factor(
+                bridging.min_bridges(s.nearest_populated))
+
+        actual: list[float] = []
+        planned = failed = 0
+        for s in sorted(scored, key=best_case, reverse=True):
+            if planned + failed >= ROUTE_PLAN_CAP:
+                break
+            if len(actual) >= ROUTE_PLAN_TARGET:
+                nth = sorted(actual, reverse=True)[ROUTE_PLAN_TARGET - 1]
+                if best_case(s) <= nth:
+                    break
+            q.put(("status", f"Planning bridge routes, best first ({planned + 1}): "
+                             f"{s.name}…"))
+            q.put(("progress", min(len(actual), ROUTE_PLAN_TARGET), ROUTE_PLAN_TARGET))
+            try:
+                plan = bridging.plan_route(
+                    hit_by_id[s.id64], max_bridges, self._neighbours,
+                    spansh.resolve_system_names, self.cancel_event)
+            except spansh.SpanshError:
+                failed += 1  # left unplanned; selecting the row retries
+                continue
+            planned += 1
+            if plan.status == "ok":
+                actual.append(s.base_score * bridging.bridge_factor(
+                    plan.count, plan.avg_bridge_score))
+            q.put(("route", str(s.id64), plan))
+        text = f", {planned} routes planned"
+        if failed:
+            text += f", {failed} failed on Spansh errors"
+        return text
 
     def _plan_worker(self, iid: str) -> None:
         """Plan one route on demand (row selected in bridge mode)."""
@@ -389,6 +521,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ queue/UI --
     def _poll_queue(self) -> None:
+        rows_added = False
         try:
             while True:
                 msg = self.msg_queue.get_nowait()
@@ -401,6 +534,7 @@ class App(tk.Tk):
                     self.progress["value"] = done
                 elif kind == "row":
                     self._add_row(msg[1], msg[2])
+                    rows_added = True
                 elif kind == "route":
                     self._set_route(msg[1], msg[2])
                 elif kind == "route_cancelled":
@@ -409,7 +543,6 @@ class App(tk.Tk):
                 elif kind == "done":
                     self._status(msg[1])
                     self._finish()
-                    self._sort_by("score", force_desc=True)
                     if not self.cancel_event.is_set():
                         self._on_select()  # plan a row picked while busy
                 elif kind == "idle":
@@ -423,25 +556,47 @@ class App(tk.Tk):
                     messagebox.showerror("Search failed", msg[1])
         except queue.Empty:
             pass
+        if rows_added:
+            self._resort()
         self.after(100, self._poll_queue)
 
     def _finish(self) -> None:
         self.search_btn.config(state="normal")
         self.cancel_btn.config(state="disabled")
         self.progress["value"] = 0
+        self._update_summary()
 
-    def _add_row(self, s: scoring.SystemScore, hit: dict) -> None:
+    def _row_values(self, s: scoring.SystemScore) -> list:
         iid = str(s.id64)
-        self.results[iid] = s
-        self.hits[iid] = hit
+        plan = self.plans.get(iid)
         hv = ", ".join(sorted(set(s.high_value_worlds)))
         if s.terraformables:
             hv = f"{hv + ', ' if hv else ''}{s.terraformables}× terraformable"
+        bridge_mode = self.result_mode == MODE_BRIDGE
+
+        if s.score is None:
+            score = "—"
+        else:
+            score = (("≤" if bridge_mode and s.bridge_estimate else "")
+                     + ("" if s.detailed else "~") + f"{s.score:.1f}")
+        if plan is None:
+            bridges = f"≥{bridging.min_bridges(s.nearest_populated)}"
+            route = "planning…" if iid in self.planning else "not planned (select row)"
+        elif plan.status == "ok":
+            bridges = str(plan.count) + (" ⚠" if plan.competing else "")
+            route = (f"{'⚠ race · ' if plan.competing else ''}first: {plan.first_claim}"
+                     f" · avg bridge {plan.avg_bridge_score:.1f}/10")
+        elif plan.status == "direct":
+            bridges, route = "0", "directly claimable"
+        else:
+            bridges, route = "✗", f"no route within {self.result_max_bridges} bridges"
+
         values = {
-            "score": f"{s.score:.1f}" if s.detailed else f"~{s.score:.1f}",
+            "score": score,
+            "bridges": bridges,
             "name": s.name,
             "distance": f"{s.distance:.1f}",
-            "bridges": f"≥{bridging.min_bridges(s.nearest_populated)}",
+            "base": f"{s.base_score:.1f}",
             "bodies": s.body_count,
             "landable": s.landable_count if s.detailed else "?",
             "rings": s.ring_summary if s.detailed else "?",
@@ -451,69 +606,113 @@ class App(tk.Tk):
             "star": s.main_star or "?",
             "median_ls": f"{s.median_arrival_ls:,.0f}" if s.detailed else "?",
             "claim": f"{s.nearest_populated_name or '?'} ({s.nearest_populated:.1f})",
-            "route": "not planned yet (select row)",
+            "route": route,
         }
-        self.tree.insert("", "end", iid=iid, values=[values[c] for c in COLUMNS])
+        return [values[c] for c in COLUMNS]
+
+    def _add_row(self, s: scoring.SystemScore, hit: dict) -> None:
+        iid = str(s.id64)
+        self.results[iid] = s
+        self.hits[iid] = hit
+        if self.result_mode == MODE_BRIDGE:
+            bridging.apply_bridge_cost(s, None)
+        self.tree.insert("", "end", iid=iid, values=self._row_values(s))
 
     def _set_route(self, iid: str, plan: bridging.BridgePlan) -> None:
         self.planning.discard(iid)
         if not self.tree.exists(iid):
             return  # results were replaced by a newer search
         self.plans[iid] = plan
-        if plan.status == "ok":
-            bridges = str(plan.count) + (" ⚠" if plan.competing else "")
-            route = (f"{'⚠ race · ' if plan.competing else ''}"
-                     f"avg bridge {plan.avg_bridge_score:.1f}/10 · "
-                     f"first: {plan.first_claim}")
-        elif plan.status == "direct":
-            bridges, route = "0", "directly claimable"
-        else:
-            bridges = "✗"
-            route = f"no route within {self.result_max_bridges} bridges"
-        self.tree.set(iid, "bridges", bridges)
-        self.tree.set(iid, "route", route)
+        s = self.results[iid]
+        bridging.apply_bridge_cost(s, plan)
+        self.tree.item(iid, values=self._row_values(s))
+        self._resort()
+        self._update_summary()
         self._refresh_detail_if_selected(iid)
 
     def _refresh_detail_if_selected(self, iid: str) -> None:
-        sel = self.tree.selection()
-        if sel and sel[0] == iid:
+        if self._selected_iid() == iid:
             self._show_detail(self.results.get(iid))
 
-    def _sort_by(self, key: str, force_desc: bool = False) -> None:
-        numeric = key in ("score", "distance", "bodies", "landable", "bio",
-                          "median_ls", "claim", "bridges")
-        # Fewest bridges / nearest first reads better than biggest first.
-        ascending_first = key in ("bridges", "distance")
-        col_index = list(COLUMNS).index(key)
+    def _update_summary(self) -> None:
+        n = len(self.results)
+        if not n:
+            self.summary_var.set("")
+            return
+        parts = [f"{n} {'targets' if self.result_mode == MODE_BRIDGE else 'systems'}"]
+        if self.result_mode == MODE_BRIDGE:
+            ok = sum(1 for p in self.plans.values() if p.status == "ok")
+            parts.append(f"{ok} routes found")
+            none = sum(1 for p in self.plans.values() if p.status == "none")
+            if none:
+                parts.append(f"{none} unreachable")
+        scores = [s.score for s in self.results.values()
+                  if s.score is not None and not s.bridge_estimate]
+        if scores:
+            parts.append(f"best {max(scores):.1f}")
+        self.summary_var.set("  ·  ".join(parts))
+
+    # -------------------------------------------------------------- sorting --
+    def _on_heading(self, key: str) -> None:
         prev_key, prev_desc = self._sort_state
-        if force_desc:
-            desc = True
-        elif prev_key == key:
+        if prev_key == key:
             desc = not prev_desc
         else:
-            desc = numeric and not ascending_first
+            desc = key in NUMERIC_COLUMNS and key not in ASCENDING_FIRST
+        self._sort_state = (key, desc)
+        self._resort()
 
-        def sort_value(iid: str):
-            raw = str(self.tree.item(iid, "values")[col_index])
-            if key == "claim":  # "System Name (12.4)" -> sort by the distance
-                m = re.search(r"\(([\d.]+)\)$", raw)
-                return float(m.group(1)) if m else -1.0
-            if key == "bridges":  # planned "2" < estimate "≥2" < none "✗"
-                m = re.match(r"(≥)?(\d+)", raw)
-                if not m:
-                    return 99.0
-                return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
-            if numeric:
-                try:
-                    return float(raw.lstrip("~").replace(",", ""))
-                except ValueError:
-                    return -1.0
-            return raw.lower()
+    def _sort_value(self, key: str, raw: str):
+        if key == "claim":  # "System Name (12.4)" -> sort by the distance
+            m = re.search(r"\(([\d.]+)\)$", raw)
+            return float(m.group(1)) if m else -1.0
+        if key == "bridges":  # planned "2" < estimate "≥2" < none "✗"
+            m = re.match(r"(≥)?(\d+)", raw)
+            if not m:
+                return 99.0
+            return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
+        if key in NUMERIC_COLUMNS:
+            try:
+                return float(raw.lstrip("≤~").replace(",", ""))
+            except ValueError:
+                return float("-inf")  # "—" (no route) / "?" sink to the bottom
+        return raw.lower()
 
-        order = sorted(self.tree.get_children(), key=sort_value, reverse=desc)
+    def _resort(self) -> None:
+        key, desc = self._sort_state
+        col = list(COLUMNS).index(key)
+        order = sorted(self.tree.get_children(),
+                       key=lambda iid: self._sort_value(
+                           key, str(self.tree.item(iid, "values")[col])),
+                       reverse=desc)
         for pos, iid in enumerate(order):
             self.tree.move(iid, "", pos)
-        self._sort_state = (key, desc)
+        for label_key, (label, _w, _a) in COLUMNS.items():
+            if label_key == "claim" and self.result_mode == MODE_BRIDGE:
+                label = "NEAREST POPULATED (LY)"
+            arrow = (" ▼" if desc else " ▲") if label_key == key else ""
+            self.tree.heading(label_key, text=label + arrow)
+        self._restyle_rows()
+
+    def _restyle_rows(self) -> None:
+        ranked = sorted((s.score for s in self.results.values()
+                         if s.score is not None and not s.bridge_estimate),
+                        reverse=True)
+        top_cut = ranked[2] if len(ranked) >= 3 else (ranked[-1] if ranked else None)
+        for pos, iid in enumerate(self.tree.get_children()):
+            s = self.results[iid]
+            plan = self.plans.get(iid)
+            tags = ["stripe_a" if pos % 2 == 0 else "stripe_b"]
+            if s.score is None:
+                tags.append("dim")
+            elif plan is not None and plan.competing:
+                tags.append("race")
+            elif (top_cut is not None and not s.bridge_estimate
+                  and s.score >= top_cut):
+                tags.append("top")
+            if s.bridge_estimate or not s.detailed:
+                tags.append("estimate")
+            self.tree.item(iid, tags=tags)
 
     # ------------------------------------------------------------- details --
     def _selected_iid(self) -> str | None:
@@ -529,65 +728,127 @@ class App(tk.Tk):
         if (iid and self.result_mode == MODE_BRIDGE and iid not in self.plans
                 and iid not in self.planning and not self._busy()):
             self.planning.add(iid)
+            self.tree.item(iid, values=self._row_values(self.results[iid]))
             self._start_worker(self._plan_worker, iid)
         self._show_detail(self._selected())
 
-    def _route_lines(self, s: scoring.SystemScore) -> list[str]:
-        iid = str(s.id64)
-        plan = self.plans.get(iid)
-        if plan is None:
-            state = ("planning…" if iid in self.planning
-                     else "queued; plans when the current task finishes")
-            return [f"Bridge route: {state}"]
-        if plan.status != "ok":
-            return [f"Bridge route: {plan.message}"]
-
-        lines = [f"Bridge route: {plan.message}",
-                 f"  Start   {plan.anchor_name or 'nearest populated system'} "
-                 "(buy the first claim at its System Colonisation Contact)"]
-        edge = False
-        for n, b in enumerate(plan.bridges, 1):
-            edge |= b.hop_ly >= EDGE_HOP_LY
-            lines.append(f"  {n}. {b.name}  ·  {b.hop_ly:.1f} LY hop  ·  bridge "
-                         f"{b.score:.1f}/10  ·  {'; '.join(b.notes)}")
-        edge |= plan.final_hop_ly >= EDGE_HOP_LY
-        lines.append(f"  →  {s.name}  ·  {plan.final_hop_ly:.1f} LY hop")
-        if edge:
-            lines.append(f"  ⚠ A hop of {EDGE_HOP_LY}+ LY sits right on the claim "
-                         "limit; confirm the green sphere covers it in-game.")
-        for note in plan.competing:
-            lines.append(f"  ⚠ {note}")
-        return lines
+    def _write(self, text: str, *tags: str) -> None:
+        self.detail_text.insert("end", text, tags)
 
     def _show_detail(self, s: scoring.SystemScore | None) -> None:
-        self.detail_text.config(state="normal")
-        self.detail_text.delete("1.0", "end")
+        t = self.detail_text
+        t.config(state="normal")
+        t.delete("1.0", "end")
         if s is None:
-            self.detail_text.insert("1.0", "Select a system to see its score breakdown.")
-        else:
-            lines = [f"{s.name}  —  score {s.score:.1f}"
-                     f"  ({'full data' if s.detailed else 'search data only — '
-                        'true score is likely higher'})"]
-            if self.result_mode == MODE_BRIDGE:
-                lines.append(
-                    f"{s.distance:.1f} LY from reference · nearest populated "
-                    f"{s.nearest_populated_name or 'unknown system'} is "
-                    f"{s.nearest_populated:.1f} LY away (claim range "
-                    f"{spansh.CLAIM_RANGE_LY:.0f} LY): at least "
-                    f"{bridging.min_bridges(s.nearest_populated)} bridge(s) needed")
-                lines.append("")
-                lines += self._route_lines(s)
-            else:
-                lines.append(
-                    f"{s.distance:.1f} LY from reference · beacon pickup at "
-                    f"{s.nearest_populated_name or 'unknown system'} "
-                    f"({s.nearest_populated:.1f} LY away, claim range "
-                    f"{spansh.CLAIM_RANGE_LY:.0f} LY)")
-            lines += ["", "Score breakdown:"]
-            lines += [f"  {pts:+6.1f}  {label}" for label, pts in s.breakdown]
-            self.detail_text.insert("1.0", "\n".join(lines))
-        self.detail_text.config(state="disabled")
+            self._write("Select a system to see its score breakdown and claim route.", "faint")
+            t.config(state="disabled")
+            self.route_view.message("Select a system to see its claim route")
+            return
 
+        bridge_mode = self.result_mode == MODE_BRIDGE
+        plan = self.plans.get(str(s.id64))
+
+        self._write(s.name, "title")
+        self._write(f"   {s.distance:.1f} LY from reference  ·  {s.body_count} bodies  ·  "
+                f"{s.main_star or 'star unknown'}\n", "muted")
+
+        if s.score is None:
+            self._write("NO ROUTE", "score")
+            self._write(f"   base score {s.base_score:.1f}, but no chain of "
+                    f"{self.result_max_bridges} or fewer bridges reaches it\n", "muted")
+        else:
+            self._write(("≤ " if bridge_mode and s.bridge_estimate else "")
+                    + f"{s.score:.1f}", "score")
+            if bridge_mode and s.bridges:
+                if s.bridge_estimate:
+                    self._write(f"   best case: base {s.base_score:.1f} × "
+                            f"{s.bridge_factor:.2f} for at least {s.bridges} perfect "
+                            "bridge(s); planning the route sets the real score\n", "muted")
+                else:
+                    self._write(f"   base {s.base_score:.1f} × {s.bridge_factor:.2f} for "
+                            f"{s.bridges} bridge{'s' if s.bridges != 1 else ''} "
+                            f"(avg bridge {plan.avg_bridge_score:.1f}/10)\n", "muted")
+            else:
+                self._write("" if s.detailed else
+                        "   search data only; the true score is likely higher", "muted")
+                self._write("\n")
+
+        if bridge_mode:
+            self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'} "
+                    f"({s.nearest_populated:.1f} LY; claim range "
+                    f"{spansh.CLAIM_RANGE_LY:.0f} LY)\n", "muted")
+            self._bridge_detail(s, plan)
+        else:
+            self._write("Beacon pickup: ", "muted")
+            self._write(f"{s.nearest_populated_name or 'unknown system'}", "info")
+            self._write(f"  ({s.nearest_populated:.1f} LY away; buy the claim at its "
+                    "System Colonisation Contact)\n", "muted")
+            self.route_view.show([
+                RouteNode(s.nearest_populated_name or "nearest populated", "start",
+                          "beacon pickup"),
+                RouteNode(s.name, "target", "claim directly", hop_in=s.nearest_populated,
+                          edge_warn=on_edge(s.nearest_populated)),
+            ])
+
+        self._write("SCORE BREAKDOWN\n", "section")
+        grouped: "OrderedDict[str, list[float]]" = OrderedDict()
+        for label, pts in s.breakdown:
+            grouped.setdefault(label, []).append(pts)
+        rows = [(sum(p), label if len(p) == 1 else f"{len(p)}× {label}")
+                for label, p in grouped.items()]
+        rows.sort(key=lambda r: -r[0])
+        top = max((p for p, _ in rows), default=1.0) or 1.0
+        for pts, label in rows:
+            self._write(f"{pts:+7.1f} ", "mono")
+            self._write("▮" * max(1, round(14 * pts / top)) + " " * (15 - max(1, round(14 * pts / top))),
+                    "bar")
+            self._write(f"{label}\n")
+        if bridge_mode and s.score is not None and s.bridges:
+            cost = s.base_score - s.score
+            self._write(f"{-cost:+7.1f} ", "neg")
+            self._write(" " * 15, "mono")
+            self._write(f"bridge cost ({'best case, ' if s.bridge_estimate else ''}"
+                    f"{s.bridges} bridge{'s' if s.bridges != 1 else ''})\n", "bad")
+        t.config(state="disabled")
+
+    def _bridge_detail(self, s: scoring.SystemScore, plan: bridging.BridgePlan | None) -> None:
+        iid = str(s.id64)
+        if plan is None:
+            msg = ("Planning bridge route…" if iid in self.planning
+                   else "Route queued; plans when the current task finishes")
+            self.route_view.message(msg)
+            return
+        if plan.status != "ok":
+            self.route_view.message(plan.message)
+            self._write(plan.message + "\n", "bad")
+            return
+
+        nodes = [RouteNode(plan.anchor_name or "nearest populated", "start", "first claim here")]
+        for n, b in enumerate(plan.bridges, 1):
+            nodes.append(RouteNode(b.name, "bridge", f"bridge {n} · {b.score:.1f}/10",
+                                   hop_in=b.hop_ly, score=b.score,
+                                   edge_warn=on_edge(b.hop_ly)))
+        nodes.append(RouteNode(s.name, "target", "target", hop_in=plan.final_hop_ly,
+                               edge_warn=on_edge(plan.final_hop_ly)))
+        self.route_view.show(nodes)
+
+        self._write(plan.message + "\n", "muted")
+        if any(nd.edge_warn for nd in nodes):
+            self._write(f"⚠ A hop of {EDGE_HOP_LY}+ LY sits right on the claim limit; "
+                    "confirm the green sphere covers it in-game.\n", "warn")
+        for note in plan.competing:
+            self._write(f"⚠ {note}\n", "warn")
+
+        self._write("BRIDGES\n", "section")
+        for n, b in enumerate(plan.bridges, 1):
+            self._write(f"{n}. ", "faint")
+            self._write(b.name, "bold")
+            self._write(f"   {b.score:.1f}/10", "good" if b.score >= 7 else
+                    "warn" if b.score >= 4 else "bad")
+            self._write(f"   {b.hop_ly:.1f} LY hop\n", "muted")
+            self._write("; ".join(b.notes) + "\n", "muted", "indent")
+
+    # --------------------------------------------------------------- actions --
     def _copy(self, text: str, what: str) -> None:
         self.clipboard_clear()
         self.clipboard_append(text)

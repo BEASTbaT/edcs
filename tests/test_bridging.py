@@ -174,5 +174,39 @@ class PlanRouteTest(unittest.TestCase):
         self.assertGreater(near.score, far.score)
 
 
+class BridgeCostTest(unittest.TestCase):
+    def _score(self, base=100.0, npd=26.0):
+        s = scoring.SystemScore(name="T", id64=1, distance=0.0, nearest_populated=npd)
+        s.score = s.base_score = base
+        return s
+
+    def test_factor_bounds(self):
+        self.assertEqual(bridging.bridge_factor(0, 0.0), 1.0)
+        self.assertAlmostEqual(bridging.bridge_factor(1, 10.0), 0.88)
+        self.assertAlmostEqual(bridging.bridge_factor(1, 0.0), 0.80)
+        self.assertAlmostEqual(bridging.bridge_factor(2, 5.0), 0.84 ** 2)
+        # more bridges and worse bridges both cost more
+        self.assertGreater(bridging.bridge_factor(1, 5), bridging.bridge_factor(2, 5))
+        self.assertGreater(bridging.bridge_factor(2, 9), bridging.bridge_factor(2, 3))
+
+    def test_unplanned_is_optimistic_upper_bound(self):
+        s = self._score(npd=26.0)
+        bridging.apply_bridge_cost(s, None)
+        self.assertTrue(s.bridge_estimate)
+        self.assertEqual(s.bridges, 1)
+        self.assertAlmostEqual(s.score, 88.0)
+        plan = bridging.BridgePlan(status="ok", bridges=[
+            bridging.BridgeStep(name="B", id64=2, nearest_populated=13, score=4.0)])
+        bridging.apply_bridge_cost(s, plan)
+        self.assertFalse(s.bridge_estimate)
+        self.assertLess(s.score, 88.0)
+        self.assertEqual(s.base_score, 100.0)  # base untouched; reapplying is safe
+
+    def test_no_route_has_no_score(self):
+        s = self._score()
+        bridging.apply_bridge_cost(s, bridging.BridgePlan(status="none"))
+        self.assertIsNone(s.score)
+
+
 if __name__ == "__main__":
     unittest.main()
