@@ -47,6 +47,38 @@ Windows SmartScreen may warn about an unrecognised app the first time it runs
 4. The top candidates get a full system lookup (rings, reserve levels,
    landability, bio/geo signals) and a meta score.
 
+## System purpose
+
+Pick a **System purpose** to rank systems by how well their bodies support a
+build goal instead of the general meta (which stays visible as **META**):
+
+| Purpose | Looks for |
+|---|---|
+| Construction supply | Refinery, industrial, high-tech and agriculture markets on separate bodies (each economy in that port's top two, so its supply is protected), a landable refinery body for a Refinery Hub, a ground industrial site for CMM composites, markets close together |
+| High population / high tech | An ELW (T3 population ceiling ~3.1bn) or water world (~1.8bn) for a Tier 3, the strongest high-tech port, landable bio/geo bodies for high-tech settlements and Scientific Hubs |
+| Refinery | Mega Guide case study #1 ratings: vanilla rocky ice best, vanilla rocky great, geo/bio/rings worse; needs a landable body for the ground port + Refinery Hub |
+| Agriculture | Case study #2 ratings: rocky with bio and water worlds best; tidal lock to a star cripples a farm |
+| Extraction / mining | Strongest extraction ports (HMC/metal-rich, volcanism, reserves), ringed bodies for asteroid bases, reserve level |
+| Tourism | Tourism-capable ports (black holes, neutron stars, white dwarfs, ELW/WW/AW), landmarks, bio/geo sights |
+| Exobiology / science | Biological signals on landable bodies |
+
+- Each purpose gives a 0–100 fit score and a pass/fail on its core needs;
+  **Hide systems that don't fit** filters the failures out. The detail panel
+  lists the checks, which body plays which role, and the score parts.
+- Body economies follow Raven Colonial's model (`economy.py`): the economies
+  a colony port inherits from its body plus the bio/geo/reserve/tidal
+  modifiers. Validated against Raven's own body data (types, features and
+  parent chains matched on all 103 bodies of HIP 96256). One deliberate
+  difference: a body tidally locked to a binary partner that isn't a star
+  is not treated as star-locked (in-game test, Synuefe OU-M d8-19).
+- Ground slots use Raven Colonial's estimate (radius, HMC, terraformable,
+  volcanism/geo, atmosphere; none above 700 K or 2.7 g). Real slot counts
+  and the primary port's slot are only known in-game.
+- A purpose needs full system records, so the top 100 candidates (ranked by
+  the body types that purpose needs) are fetched instead of 60. Candidates
+  beyond that are "not checked" and hidden while the filter is on.
+- In bridge mode the bridge cost applies to the purpose score.
+
 ## Bridge mode
 
 Set **Find: Bridge targets** and a **Max bridges** count to look past the

@@ -19,12 +19,14 @@ from collections import OrderedDict
 from tkinter import messagebox, ttk
 
 import bridging
+import purposes
 import scoring
 import spansh
 import theme
 from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
+PURPOSE_DETAIL_LIMIT = 100  # ...when a purpose is chosen (fit needs full data)
 ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
 ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
 EDGE_HOP_LY = 14.9       # hops at least this long are flagged to check in-game
@@ -41,6 +43,8 @@ COLUMNS = {
     "name": ("SYSTEM", 200, "w"),
     "distance": ("DIST LY", 75, "e"),
     "base": ("BASE", 70, "e"),
+    "meta": ("META", 65, "e"),
+    "fit": ("PURPOSE FIT", 260, "w"),
     "bodies": ("BODIES", 65, "e"),
     "landable": ("LAND", 55, "e"),
     "rings": ("RINGS", 190, "w"),
@@ -53,7 +57,8 @@ COLUMNS = {
     "route": ("BRIDGE ROUTE", 260, "w"),
 }
 BRIDGE_ONLY_COLUMNS = ("bridges", "base", "route")
-NUMERIC_COLUMNS = ("score", "distance", "base", "bodies", "landable", "bio",
+PURPOSE_ONLY_COLUMNS = ("meta", "fit")
+NUMERIC_COLUMNS = ("score", "distance", "base", "meta", "bodies", "landable", "bio",
                    "median_ls", "claim", "bridges")
 ASCENDING_FIRST = ("bridges", "distance")  # fewest / nearest first reads better
 
@@ -75,6 +80,8 @@ class App(tk.Tk):
         self.planning: set[str] = set()                     # iids being planned now
         self.result_mode = MODE_DIRECT                      # mode of the shown results
         self.result_max_bridges = 0
+        self.result_purpose = purposes.NONE_KEY
+        self.hidden = (0, 0)                                # (didn't fit, not checked)
         self._nb_cache: dict[str, list[dict]] = {}
         self._nb_lock = threading.Lock()
 
@@ -88,7 +95,8 @@ class App(tk.Tk):
         self._build_body()
         self._build_statusbar()
         self._on_mode_change()
-        self._apply_mode_columns(MODE_DIRECT)
+        self._on_purpose_change()
+        self._apply_columns(MODE_DIRECT, purposes.NONE_KEY)
         self._show_detail(None)
         self.after(100, self._poll_queue)
 
@@ -157,22 +165,43 @@ class App(tk.Tk):
                                             textvariable=self.max_bridges_var, width=4)
         self.max_bridges_spin.pack()
 
-        box = self._field(row, "ONLY")
-        inner = ttk.Frame(box, style="Card.TFrame")
-        inner.pack()
-        self.anomalous_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(inner, text="Anomalous stars", variable=self.anomalous_var
-                        ).pack(side="left", padx=(0, 10))
-        self.elw_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(inner, text="Earth-like world", variable=self.elw_var).pack(side="left")
-        inner.pack_configure(pady=(4, 4))  # line up with the taller entry fields
-
         self.cancel_btn = ttk.Button(row, text="Cancel", command=self.cancel_search,
                                      state="disabled")
         self.cancel_btn.pack(side="right", anchor="s")
         self.search_btn = ttk.Button(row, text="SEARCH", style="Accent.TButton",
                                      command=self.start_search)
         self.search_btn.pack(side="right", anchor="s", padx=(0, 6))
+
+        row2 = ttk.Frame(card, style="Card.TFrame")
+        row2.pack(fill="x", pady=(10, 0))
+        box = self._field(row2, "SYSTEM PURPOSE")
+        self._purpose_keys = {name: key for key, name in purposes.CHOICES}
+        self.purpose_var = tk.StringVar(value=purposes.CHOICES[0][1])
+        combo = ttk.Combobox(box, textvariable=self.purpose_var, state="readonly",
+                             values=[name for _k, name in purposes.CHOICES], width=27)
+        combo.pack()
+        combo.bind("<<ComboboxSelected>>", lambda _e: self._on_purpose_change())
+
+        box = self._field(row2, "FILTER")
+        inner = ttk.Frame(box, style="Card.TFrame")
+        inner.pack(pady=(4, 4))  # line up with the taller entry fields
+        self.hide_unfit_var = tk.BooleanVar(value=True)
+        self.hide_unfit_check = ttk.Checkbutton(inner, text="Hide systems that don't fit",
+                                                variable=self.hide_unfit_var)
+        self.hide_unfit_check.pack(side="left", padx=(0, 14))
+        self.anomalous_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(inner, text="Anomalous stars only", variable=self.anomalous_var
+                        ).pack(side="left", padx=(0, 10))
+        self.elw_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(inner, text="Earth-like world only", variable=self.elw_var
+                        ).pack(side="left")
+
+        self.purpose_blurb_var = tk.StringVar()
+        blurb = ttk.Label(row2, textvariable=self.purpose_blurb_var, style="CardMuted.TLabel",
+                          justify="left")
+        blurb.pack(side="left", fill="x", expand=True, anchor="s", pady=(0, 4))
+        # Wrap to the space the label actually gets, not the whole row.
+        blurb.bind("<Configure>", lambda e: blurb.configure(wraplength=max(e.width - 4, 150)))
 
         self.hint_var = tk.StringVar()
         hint = ttk.Label(card, textvariable=self.hint_var, style="CardMuted.TLabel",
@@ -202,7 +231,7 @@ class App(tk.Tk):
             self.tree.heading(key, text=label, anchor=anchor if anchor != "e" else "e",
                               command=lambda k=key: self._on_heading(k))
             self.tree.column(key, width=width, minwidth=40, anchor=anchor,
-                             stretch=(key in ("rings", "hv", "route")))
+                             stretch=(key in ("rings", "hv", "route", "fit")))
         vsb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -322,14 +351,27 @@ class App(tk.Tk):
                 "inhabited system, so claimable right now. Enter runs the search, Esc "
                 "cancels, double-click opens Spansh.")
 
-    def _apply_mode_columns(self, mode: str) -> None:
-        if mode == MODE_BRIDGE:
-            self.tree["displaycolumns"] = list(COLUMNS)
-            self.tree.heading("claim", text="NEAREST POPULATED (LY)")
+    def _on_purpose_change(self) -> None:
+        key = self._purpose_keys[self.purpose_var.get()]
+        if key == purposes.NONE_KEY:
+            self.purpose_blurb_var.set("Ranks by the general colonisation meta (slots, "
+                                       "rings, valuable worlds, signals, layout).")
+            self.hide_unfit_check.state(["disabled"])
         else:
-            self.tree["displaycolumns"] = [c for c in COLUMNS
-                                           if c not in BRIDGE_ONLY_COLUMNS]
-            self.tree.heading("claim", text=COLUMNS["claim"][0])
+            p = purposes.PURPOSES[key]
+            self.purpose_blurb_var.set(f"{p.blurb} Score = purpose fit out of 100; the "
+                                       "general meta stays in the META column.")
+            self.hide_unfit_check.state(["!disabled"])
+
+    def _apply_columns(self, mode: str, purpose: str) -> None:
+        hidden = set()
+        if mode != MODE_BRIDGE:
+            hidden |= set(BRIDGE_ONLY_COLUMNS)
+        if purpose == purposes.NONE_KEY:
+            hidden |= set(PURPOSE_ONLY_COLUMNS)
+        self.tree["displaycolumns"] = [c for c in COLUMNS if c not in hidden]
+        self.tree.heading("claim", text="NEAREST POPULATED (LY)" if mode == MODE_BRIDGE
+                          else COLUMNS["claim"][0])
 
     # -------------------------------------------------------------- search --
     def _busy(self) -> bool:
@@ -362,16 +404,19 @@ class App(tk.Tk):
         self.plans.clear()
         self.planning.clear()
         self._nb_cache.clear()
+        purpose = self._purpose_keys[self.purpose_var.get()]
         self.result_mode = mode
         self.result_max_bridges = max_bridges
+        self.result_purpose = purpose
+        self.hidden = (0, 0)
         self._sort_state = ("score", True)
-        self._apply_mode_columns(mode)
+        self._apply_columns(mode, purpose)
         self._update_summary()
         self._show_detail(None)
         self._start_worker(self._search_worker,
                            ref, radius, min_bodies, max_bodies, max_results,
                            self.anomalous_var.get(), self.elw_var.get(),
-                           mode, max_bridges)
+                           mode, max_bridges, purpose, self.hide_unfit_var.get())
 
     def _start_worker(self, target, *args) -> None:
         self.cancel_event.clear()
@@ -398,9 +443,11 @@ class App(tk.Tk):
 
     def _search_worker(self, ref: str, radius: float, min_bodies: int,
                        max_bodies: int, max_results: int, only_anomalous: bool,
-                       only_elw: bool, mode: str, max_bridges: int) -> None:
+                       only_elw: bool, mode: str, max_bridges: int,
+                       purpose: str, hide_unfit: bool) -> None:
         q = self.msg_queue
         bridge = mode == MODE_BRIDGE
+        use_purpose = purpose != purposes.NONE_KEY
         try:
             wanted = [w for w, on in (("anomalous", only_anomalous),
                                       ("ELW", only_elw)) if on]
@@ -431,9 +478,11 @@ class App(tk.Tk):
                 [h["nearest_populated_id64"] for h in hits
                  if h.get("nearest_populated_id64")])
 
-            # Preliminary ranking from search data decides who gets a full dump.
-            prelim = sorted(hits, key=lambda h: -(h.get("body_count") or 0))
-            detail_ids = [h["id64"] for h in prelim[:DETAIL_FETCH_LIMIT]]
+            # Preliminary ranking from search data decides who gets a full dump;
+            # with a purpose, rank by the body types that purpose needs.
+            prelim = sorted(hits, key=lambda h: -purposes.prelim_rank(purpose, h))
+            limit = PURPOSE_DETAIL_LIMIT if use_purpose else DETAIL_FETCH_LIMIT
+            detail_ids = [h["id64"] for h in prelim[:limit]]
             q.put(("status", f"{len(hits)} candidates found. Fetching details for "
                              f"top {len(detail_ids)}…"))
             dumps = spansh.fetch_dumps_parallel(
@@ -441,17 +490,36 @@ class App(tk.Tk):
                 cancel_event=self.cancel_event,
                 progress=lambda done, total: q.put(("progress", done, total)),
             )
-            scored = []
+            scored, kept_hits = [], []
+            unfit = unchecked = 0
             for hit in prelim:
-                score = scoring.score_system(hit, dumps.get(hit["id64"]))
+                dump = dumps.get(hit["id64"])
+                score = scoring.score_system(hit, dump)
                 score.nearest_populated_name = pop_names.get(
                     hit.get("nearest_populated_id64"), "")
+                if use_purpose:
+                    fit = purposes.evaluate(purpose, dump) if dump else None
+                    score.purpose = fit
+                    score.purpose_checked = fit is not None
+                    score.score = score.base_score = fit.score if fit else 0.0
+                    if fit is None:
+                        unchecked += 1
+                    elif not fit.fits:
+                        unfit += 1
+                    if hide_unfit and (fit is None or not fit.fits):
+                        continue
                 scored.append(score)
+                kept_hits.append(hit)
                 q.put(("row", score, hit))
+            q.put(("hidden", unfit if hide_unfit else 0, unchecked if hide_unfit else 0))
 
             summary = f"{len(hits)} candidates, {len(dumps)} fully scored"
+            if use_purpose:
+                fits = len(dumps) - unfit
+                summary += f", {fits} fit the purpose"
             if bridge and not self.cancel_event.is_set():
-                summary += self._plan_best_first(scored, hits, max_bridges)
+                summary += self._plan_best_first(
+                    [x for x in scored if x.purpose_checked], kept_hits, max_bridges)
             q.put(("done", f"Done: {summary}."))
         except bridging.RouteCancelled:
             q.put(("done", "Route planning cancelled; select a row to plan its route."))
@@ -537,6 +605,9 @@ class App(tk.Tk):
                     rows_added = True
                 elif kind == "route":
                     self._set_route(msg[1], msg[2])
+                elif kind == "hidden":
+                    self.hidden = (msg[1], msg[2])
+                    self._update_summary()
                 elif kind == "route_cancelled":
                     self.planning.discard(msg[1])
                     self._refresh_detail_if_selected(msg[1])
@@ -574,8 +645,12 @@ class App(tk.Tk):
             hv = f"{hv + ', ' if hv else ''}{s.terraformables}× terraformable"
         bridge_mode = self.result_mode == MODE_BRIDGE
 
+        purpose_on = self.result_purpose != purposes.NONE_KEY
+        fit = s.purpose
         if s.score is None:
             score = "—"
+        elif purpose_on and not s.purpose_checked:
+            score = "?"
         else:
             score = (("≤" if bridge_mode and s.bridge_estimate else "")
                      + ("" if s.detailed else "~") + f"{s.score:.1f}")
@@ -596,7 +671,10 @@ class App(tk.Tk):
             "bridges": bridges,
             "name": s.name,
             "distance": f"{s.distance:.1f}",
-            "base": f"{s.base_score:.1f}",
+            "base": f"{s.base_score:.1f}" if s.purpose_checked else "?",
+            "meta": f"{s.meta_score:.1f}",
+            "fit": ((("✓ " if fit.fits else "✗ ") + fit.summary) if fit is not None
+                    else "not checked (no full data)"),
             "bodies": s.body_count,
             "landable": s.landable_count if s.detailed else "?",
             "rings": s.ring_summary if s.detailed else "?",
@@ -646,8 +724,11 @@ class App(tk.Tk):
             none = sum(1 for p in self.plans.values() if p.status == "none")
             if none:
                 parts.append(f"{none} unreachable")
+        unfit, unchecked = self.hidden
+        if unfit or unchecked:
+            parts.append(f"hidden: {unfit} didn't fit, {unchecked} not checked")
         scores = [s.score for s in self.results.values()
-                  if s.score is not None and not s.bridge_estimate]
+                  if s.score is not None and not s.bridge_estimate and s.purpose_checked]
         if scores:
             parts.append(f"best {max(scores):.1f}")
         self.summary_var.set("  ·  ".join(parts))
@@ -696,14 +777,17 @@ class App(tk.Tk):
 
     def _restyle_rows(self) -> None:
         ranked = sorted((s.score for s in self.results.values()
-                         if s.score is not None and not s.bridge_estimate),
+                         if s.score is not None and not s.bridge_estimate
+                         and s.purpose_checked),
                         reverse=True)
         top_cut = ranked[2] if len(ranked) >= 3 else (ranked[-1] if ranked else None)
         for pos, iid in enumerate(self.tree.get_children()):
             s = self.results[iid]
             plan = self.plans.get(iid)
             tags = ["stripe_a" if pos % 2 == 0 else "stripe_b"]
-            if s.score is None:
+            unfit = (self.result_purpose != purposes.NONE_KEY
+                     and (s.purpose is None or not s.purpose.fits))
+            if s.score is None or unfit:
                 tags.append("dim")
             elif plan is not None and plan.competing:
                 tags.append("race")
@@ -752,7 +836,13 @@ class App(tk.Tk):
         self._write(f"   {s.distance:.1f} LY from reference  ·  {s.body_count} bodies  ·  "
                 f"{s.main_star or 'star unknown'}\n", "muted")
 
-        if s.score is None:
+        purpose_on = self.result_purpose != purposes.NONE_KEY
+        if purpose_on and not s.purpose_checked:
+            self._write("NOT CHECKED", "score")
+            self._write(f"   no full system record was fetched (only the top "
+                        f"{PURPOSE_DETAIL_LIMIT} candidates for this purpose get one); "
+                        f"general meta {s.meta_score:.1f}\n", "muted")
+        elif s.score is None:
             self._write("NO ROUTE", "score")
             self._write(f"   base score {s.base_score:.1f}, but no chain of "
                     f"{self.result_max_bridges} or fewer bridges reaches it\n", "muted")
@@ -768,10 +858,16 @@ class App(tk.Tk):
                     self._write(f"   base {s.base_score:.1f} × {s.bridge_factor:.2f} for "
                             f"{s.bridges} bridge{'s' if s.bridges != 1 else ''} "
                             f"(avg bridge {plan.avg_bridge_score:.1f}/10)\n", "muted")
+            elif purpose_on:
+                self._write(f"   purpose fit out of 100  ·  general meta "
+                            f"{s.meta_score:.1f}\n", "muted")
             else:
                 self._write("" if s.detailed else
                         "   search data only; the true score is likely higher", "muted")
                 self._write("\n")
+
+        if purpose_on and s.purpose is not None:
+            self._purpose_detail(s)
 
         if bridge_mode:
             self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'} "
@@ -790,7 +886,8 @@ class App(tk.Tk):
                           edge_warn=on_edge(s.nearest_populated)),
             ])
 
-        self._write("SCORE BREAKDOWN\n", "section")
+        self._write(f"GENERAL META BREAKDOWN  ·  {s.meta_score:.1f}\n" if purpose_on
+                    else "SCORE BREAKDOWN\n", "section")
         grouped: "OrderedDict[str, list[float]]" = OrderedDict()
         for label, pts in s.breakdown:
             grouped.setdefault(label, []).append(pts)
@@ -803,13 +900,43 @@ class App(tk.Tk):
             self._write("▮" * max(1, round(14 * pts / top)) + " " * (15 - max(1, round(14 * pts / top))),
                     "bar")
             self._write(f"{label}\n")
-        if bridge_mode and s.score is not None and s.bridges:
+        if bridge_mode and not purpose_on and s.score is not None and s.bridges:
             cost = s.base_score - s.score
             self._write(f"{-cost:+7.1f} ", "neg")
             self._write(" " * 15, "mono")
             self._write(f"bridge cost ({'best case, ' if s.bridge_estimate else ''}"
                     f"{s.bridges} bridge{'s' if s.bridges != 1 else ''})\n", "bad")
         t.config(state="disabled")
+
+    def _bar(self, frac: float) -> None:
+        n = max(1, round(14 * frac)) if frac > 0 else 0
+        self._write("▮" * n + " " * (15 - n), "bar")
+
+    def _purpose_detail(self, s: scoring.SystemScore) -> None:
+        fit = s.purpose
+        name = purposes.PURPOSES[fit.key].name
+        self._write(f"PURPOSE FIT  ·  {name.upper()}  ·  "
+                    f"{'FITS' if fit.fits else 'DOES NOT FIT'}\n", "section")
+        for ok, text in fit.checks:
+            self._write("✓ " if ok else "✗ ", "good" if ok else "bad")
+            self._write(text + "\n")
+        for body, role in fit.roles:
+            self._write("▸ ", "faint")
+            self._write(body, "bold")
+            self._write(f"  {role}\n", "muted")
+        for label, pts, max_pts in fit.parts:
+            self._write(f"{pts:5.1f}/{max_pts:<3.0f}", "mono")
+            self._bar(pts / max_pts if max_pts else 0)
+            self._write(f"{label}\n")
+        if self.result_mode == MODE_BRIDGE and s.score is not None and s.bridges:
+            self._write(f"{s.score - s.base_score:+9.1f} ", "neg")
+            self._write(" " * 15, "mono")
+            self._write(f"bridge cost ({'best case, ' if s.bridge_estimate else ''}"
+                        f"{s.bridges} bridge{'s' if s.bridges != 1 else ''})\n", "bad")
+        for note in fit.notes:
+            self._write(note + "\n", "muted")
+        self._write("Slot counts are Raven Colonial's estimate; the primary port's "
+                    "slot is unknown until claimed.\n", "faint")
 
     def _bridge_detail(self, s: scoring.SystemScore, plan: bridging.BridgePlan | None) -> None:
         iid = str(s.id64)

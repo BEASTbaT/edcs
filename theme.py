@@ -119,6 +119,25 @@ def apply(root: tk.Tk) -> Fonts:
            bordercolor=[("disabled", ACCENT_DIM)])
     st.configure("Small.TButton", font=fonts.small, padding=(9, 3))
 
+    st.configure("TCombobox", fieldbackground=SURFACE_2, background=SURFACE_2,
+                 foreground=TEXT, arrowcolor=ACCENT, bordercolor=BORDER,
+                 lightcolor=SURFACE_2, darkcolor=SURFACE_2, padding=(6, 3),
+                 selectbackground=SURFACE_2, selectforeground=TEXT)
+    st.map("TCombobox",
+           fieldbackground=[("readonly", SURFACE_2)],
+           foreground=[("readonly", TEXT)],
+           selectbackground=[("readonly", SURFACE_2)],
+           selectforeground=[("readonly", TEXT)],
+           bordercolor=[("focus", ACCENT), ("hover", ACCENT)],
+           background=[("active", HOVER)])
+    # The dropdown list is a classic Tk listbox, styled through the option db.
+    root.option_add("*TCombobox*Listbox.background", SURFACE_2)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT_DIM)
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffd9b3")
+    root.option_add("*TCombobox*Listbox.font", fonts.base)
+    root.option_add("*TCombobox*Listbox.borderWidth", 0)
+
     for widget in ("TCheckbutton", "TRadiobutton"):
         st.configure(widget, background=SURFACE, foreground=TEXT,
                      indicatorbackground=SURFACE_2, indicatorforeground=ACCENT,

@@ -93,6 +93,11 @@ class SystemScore:
     bridges: int | None = None     # planned count, or the minimum if estimated
     bridge_factor: float = 1.0
     bridge_estimate: bool = False  # True until a route has been planned
+    # System purpose (purposes.py): when one is chosen, score/base_score
+    # hold the purpose fit (0-100) and meta_score keeps the general meta.
+    meta_score: float = 0.0
+    purpose: object = None         # purposes.PurposeFit, or None
+    purpose_checked: bool = True   # False: no full record, fit unknown
 
     @property
     def spansh_url(self) -> str:
@@ -213,6 +218,6 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
 
     result.ring_summary = ", ".join(sorted(set(ring_bits))) or "—"
     result.score = round(result.score, 1)
-    result.base_score = result.score
+    result.base_score = result.meta_score = result.score
     result.breakdown.sort(key=lambda kv: -kv[1])
     return result
