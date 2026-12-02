@@ -1,0 +1,210 @@
+"""Thin client for the Spansh API (https://spansh.co.uk).
+
+Two endpoints are used:
+  * POST /api/systems/search  -- coarse search for claimable candidate systems
+  * GET  /api/dump/<id64>     -- full system record (rings, signals, landable, ...)
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import threading
+import time
+
+import requests
+
+BASE_URL = "https://spansh.co.uk/api"
+USER_AGENT = "ED-Colonization-Finder/1.0 (personal tool)"
+
+# Frontier's claim requirement: an unpopulated system within this many LY of
+# an inhabited system can be claimed at a System Colonisation Contact.
+CLAIM_RANGE_LY = 15.0
+
+_session = requests.Session()
+_session.headers["User-Agent"] = USER_AGENT
+
+# Spansh asks for polite usage; keep a small gap between search pages.
+_throttle_lock = threading.Lock()
+_last_request = 0.0
+
+
+def _throttled_wait(min_gap: float = 0.35) -> None:
+    global _last_request
+    with _throttle_lock:
+        now = time.monotonic()
+        wait = _last_request + min_gap - now
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.monotonic()
+
+
+class SpanshError(Exception):
+    pass
+
+
+# Player fleet carriers roam freely and don't affect claimability.
+FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
+
+# Star subtypes that count as "anomalous" for the interesting-systems toggle.
+ANOMALOUS_STAR_MARKERS = ("Neutron", "Black Hole", "White Dwarf", "Wolf-Rayet")
+
+
+def is_truly_unclaimed(hit: dict) -> bool:
+    """Population 0 alone misses systems that host megaships, installations
+    or a controlling faction (e.g. 21 Eridani). Reject those, plus anything
+    flagged colonised / being colonised. These checks must run client-side:
+    Spansh's is_colonised filter only matches systems where the flag is
+    explicitly recorded, silently dropping the (unknown) rest."""
+    if hit.get("is_colonised") or hit.get("is_being_colonised"):
+        return False
+    if hit.get("controlling_minor_faction") or hit.get("minor_faction_presences"):
+        return False
+    return all(s.get("type") in FLEET_CARRIER_TYPES for s in hit.get("stations") or [])
+
+
+def has_elw(hit: dict) -> bool:
+    """True if the search hit's body list contains an Earth-like world."""
+    return any(
+        (b.get("subtype") or "") == "Earth-like world"
+        for b in hit.get("bodies") or []
+    )
+
+
+def anomalous_stars(hit: dict) -> list[str]:
+    """Subtypes of any neutron star / black hole / white dwarf / Wolf-Rayet
+    stars in a search hit (its bodies list carries subtypes)."""
+    return [
+        b.get("subtype") or ""
+        for b in hit.get("bodies") or []
+        if b.get("type") == "Star"
+        and any(m in (b.get("subtype") or "") for m in ANOMALOUS_STAR_MARKERS)
+    ]
+
+
+def search_candidates(
+    reference_system: str,
+    max_distance_ly: float,
+    min_bodies: int,
+    max_bodies: int,
+    max_results: int,
+    require_anomalous: bool = False,
+    require_elw: bool = False,
+    cancel_event: threading.Event | None = None,
+    progress=None,
+) -> list[dict]:
+    """Return raw search hits for claimable systems near ``reference_system``.
+
+    A candidate is: population 0, not colonised, not being colonised, no
+    permit required, within CLAIM_RANGE_LY of an inhabited system, and free
+    of stations (fleet carriers excepted) and faction presence. With
+    ``require_anomalous`` only systems containing a neutron star, black hole,
+    white dwarf or Wolf-Rayet star are kept.
+    Sorted by body count descending so the richest systems come first.
+    """
+    payload = {
+        "filters": {
+            # NB: no is_colonised/is_being_colonised here — see
+            # is_truly_unclaimed for why they must be checked client-side.
+            "population": {"comparison": "<=>", "value": [0, 0]},
+            "needs_permit": {"value": False},
+            "nearest_populated_distance": {
+                "comparison": "<=>",
+                "value": [0, CLAIM_RANGE_LY],
+            },
+            # Spansh only honours the "<=>" (range) comparison here.
+            "body_count": {"comparison": "<=>",
+                           "value": [max(min_bodies, 1), max(max_bodies, min_bodies, 1)]},
+            "distance": {"min": "0", "max": str(max_distance_ly)},
+        },
+        "sort": [{"body_count": {"direction": "desc"}}],
+        "size": 100,
+        "page": 0,
+        "reference_system": reference_system,
+    }
+
+    results: list[dict] = []
+    scanned = 0
+    max_scan = max(max_results * 20, 2000)  # pagination safety cap
+    while len(results) < max_results and scanned < max_scan:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        _throttled_wait()
+        resp = _session.post(f"{BASE_URL}/systems/search", json=payload, timeout=30)
+        if resp.status_code != 200:
+            raise SpanshError(f"Spansh search failed (HTTP {resp.status_code}): {resp.text[:200]}")
+        data = resp.json()
+        if "error" in data:
+            raise SpanshError(f"Spansh search error: {data['error']}")
+        page_hits = data.get("results", [])
+        scanned += len(page_hits)
+        for hit in page_hits:
+            if not is_truly_unclaimed(hit):
+                continue
+            if require_anomalous and not anomalous_stars(hit):
+                continue
+            if require_elw and not has_elw(hit):
+                continue
+            results.append(hit)
+        if progress:
+            progress(min(len(results), max_results),
+                     min(data.get("count", 0), max_results))
+        if not page_hits or scanned >= data.get("count", 0):
+            break
+        payload["page"] += 1
+
+    return results[:max_results]
+
+
+def resolve_system_names(id64s: list[int]) -> dict[int, str]:
+    """Resolve system id64s (e.g. nearest_populated_id64) to names in batches."""
+    names: dict[int, str] = {}
+    unique = list(dict.fromkeys(id64s))
+    for i in range(0, len(unique), 100):
+        chunk = unique[i:i + 100]
+        _throttled_wait()
+        resp = _session.post(
+            f"{BASE_URL}/systems/search",
+            json={"filters": {"id64": {"value": chunk}}, "size": len(chunk)},
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            continue  # names are cosmetic; don't fail the whole search
+        for r in resp.json().get("results", []):
+            names[r["id64"]] = r["name"]
+    return names
+
+
+def fetch_system_dump(id64: int) -> dict:
+    """Full system record with per-body rings, signals, landability, etc."""
+    _throttled_wait(0.15)
+    resp = _session.get(f"{BASE_URL}/dump/{id64}", timeout=30)
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh dump failed for {id64} (HTTP {resp.status_code})")
+    return resp.json()["system"]
+
+
+def fetch_dumps_parallel(
+    id64s: list[int],
+    cancel_event: threading.Event | None = None,
+    progress=None,
+    workers: int = 4,
+) -> dict[int, dict]:
+    """Fetch several system dumps concurrently. Failures are skipped."""
+    dumps: dict[int, dict] = {}
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch_system_dump, i): i for i in id64s}
+        for fut in concurrent.futures.as_completed(futures):
+            done += 1
+            if cancel_event is not None and cancel_event.is_set():
+                for f in futures:
+                    f.cancel()
+                break
+            id64 = futures[fut]
+            try:
+                dumps[id64] = fut.result()
+            except Exception:
+                pass  # skip systems Spansh can't serve; scoring handles absence
+            if progress:
+                progress(done, len(id64s))
+    return dumps
