@@ -254,3 +254,82 @@ def fetch_dumps_parallel(
             if progress:
                 progress(done, len(id64s))
     return dumps
+
+
+# --------------------------------------------------------------- live check --
+# /systems/search answers from an index that can trail the live record by
+# about an hour (measured 2026-12-06: same systems, updated_at ~1 h older in
+# search than in /system/<id64>). /system/<id64> is near-live and carries the
+# claim flags, so the final candidates are re-checked against it. /dump/<id64>
+# is live too but has no is_being_colonised flag and can miss the
+# colonisation ship, so it can't stand in for this.
+
+def fetch_live_record(id64: int) -> dict:
+    _throttled_wait(0.15)
+    resp = _session.get(f"{BASE_URL}/system/{id64}", timeout=30)
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh system lookup failed for {id64} "
+                          f"(HTTP {resp.status_code})")
+    return resp.json()["record"]
+
+
+def fetch_live_records(
+    id64s: list[int],
+    cancel_event: threading.Event | None = None,
+    progress=None,
+    workers: int = 4,
+) -> dict[int, dict]:
+    """Live records for several systems. Failures are skipped."""
+    records: dict[int, dict] = {}
+    unique = list(dict.fromkeys(id64s))
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch_live_record, i): i for i in unique}
+        for fut in concurrent.futures.as_completed(futures):
+            done += 1
+            if cancel_event is not None and cancel_event.is_set():
+                for f in futures:
+                    f.cancel()
+                break
+            try:
+                records[futures[fut]] = fut.result()
+            except Exception:
+                pass  # unchecked is not the same as claimed
+            if progress:
+                progress(done, len(unique))
+    return records
+
+
+LIVE_CLAIM_FIELDS = ("is_colonised", "is_being_colonised", "population",
+                     "controlling_minor_faction", "minor_faction_presences",
+                     "stations", "needs_permit", "updated_at")
+
+
+def claim_problem(record: dict) -> str:
+    """Why a live record is no longer claimable, or "" if it still is."""
+    if record.get("is_being_colonised"):
+        return "someone has claimed it (colonisation in progress)"
+    if record.get("is_colonised"):
+        return "it has been colonised"
+    if (record.get("population") or 0) > 0:
+        return "it is populated now"
+    if record.get("controlling_minor_faction") or record.get("minor_faction_presences"):
+        return "a faction is present now"
+    if any(s.get("type") not in FLEET_CARRIER_TYPES for s in record.get("stations") or []):
+        return "a station has appeared"
+    if record.get("needs_permit"):
+        return "it needs a permit"
+    return ""
+
+
+def overlay_live(hit: dict, record: dict | None) -> dict:
+    """A search hit with its claim fields replaced by the live record's."""
+    if not record:
+        return hit
+    merged = dict(hit)
+    for key in LIVE_CLAIM_FIELDS:
+        if key in record:
+            merged[key] = record[key]
+        else:
+            merged.pop(key, None)  # flags are only present when set
+    return merged

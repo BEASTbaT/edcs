@@ -1,0 +1,85 @@
+"""Loading card shown over the results table while a search runs: a
+spinner, what's happening, how far along it is and roughly how long is
+left. Centred while the table is empty; once rows arrive it shrinks to a
+corner so the results stay readable."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+
+import theme
+
+
+class LoadingCard(tk.Frame):
+    SIZE = 34
+
+    def __init__(self, master, fonts: theme.Fonts) -> None:
+        super().__init__(master, background=theme.SURFACE_2,
+                         highlightthickness=1, highlightbackground=theme.BORDER)
+        self.fonts = fonts
+        self._angle = 0
+        self._job: str | None = None
+        self.visible = False
+        self._corner = False
+
+        self.spinner = tk.Canvas(self, width=self.SIZE, height=self.SIZE,
+                                 background=theme.SURFACE_2, highlightthickness=0)
+        self.spinner.grid(row=0, column=0, rowspan=3, padx=(16, 12), pady=14)
+        # Fixed width so the card doesn't resize with every system name.
+        self.title = tk.Label(self, text="", background=theme.SURFACE_2,
+                              foreground=theme.TEXT, font=fonts.bold, anchor="w",
+                              justify="left", width=46, wraplength=420)
+        self.title.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=(12, 0))
+        self.detail = tk.Label(self, text="", background=theme.SURFACE_2,
+                               foreground=theme.MUTED, font=fonts.small, anchor="w")
+        self.detail.grid(row=1, column=1, sticky="w", padx=(0, 18))
+        self.bar = ttk.Progressbar(self, length=280, mode="determinate",
+                                   style="Accent.Horizontal.TProgressbar")
+        self.bar.grid(row=2, column=1, sticky="we", padx=(0, 18), pady=(6, 12))
+
+    def show(self, corner: bool) -> None:
+        if self.visible and corner == self._corner:
+            return
+        self._corner = corner
+        if corner:
+            self.place(relx=1.0, rely=1.0, x=-28, y=-28, anchor="se")
+        else:
+            self.place(relx=0.5, rely=0.45, anchor="center")
+        self.lift()
+        if not self.visible:
+            self.visible = True
+            self._spin()
+
+    def hide(self) -> None:
+        self.visible = False
+        self.bar.stop()
+        self.bar.configure(mode="determinate", value=0)
+        self.place_forget()
+        if self._job:
+            self.after_cancel(self._job)
+            self._job = None
+
+    def set(self, title: str, detail: str, fraction: float | None) -> None:
+        self.title.configure(text=title)
+        self.detail.configure(text=detail)
+        if fraction is None:
+            if str(self.bar.cget("mode")) != "indeterminate":
+                self.bar.configure(mode="indeterminate")
+                self.bar.start(15)
+        else:
+            if str(self.bar.cget("mode")) == "indeterminate":
+                self.bar.stop()
+            self.bar.configure(mode="determinate", maximum=1.0,
+                               value=max(0.0, min(fraction, 1.0)))
+
+    def _spin(self) -> None:
+        if not self.visible:
+            return
+        c, s = self.spinner, self.SIZE
+        c.delete("all")
+        c.create_oval(4, 4, s - 4, s - 4, outline=theme.BORDER, width=4)
+        c.create_arc(4, 4, s - 4, s - 4, start=self._angle, extent=100,
+                     style="arc", outline=theme.ACCENT, width=4)
+        self._angle = (self._angle - 12) % 360
+        self._job = self.after(40, self._spin)

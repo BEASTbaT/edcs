@@ -10,6 +10,7 @@ their score per bridge. Run with:  python3 app.py
 
 from __future__ import annotations
 
+import calendar
 import os
 import queue
 import re
@@ -22,6 +23,7 @@ from collections import OrderedDict
 from tkinter import messagebox, simpledialog, ttk
 
 import bridging
+import eta
 import purposes
 import scoring
 import spansh
@@ -29,6 +31,7 @@ import state
 import theme
 import updater
 import version
+from loading import LoadingCard
 from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
@@ -36,6 +39,7 @@ PURPOSE_DETAIL_LIMIT = 100  # ...when a purpose is chosen (fit needs full data)
 ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
 ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
 EDGE_HOP_LY = 14.9       # hops at least this long are flagged to check in-game
+RECHECK_LIMIT = 30       # top-N results re-checked against Spansh's live records
 
 
 def on_edge(hop_ly: float) -> bool:
@@ -101,6 +105,11 @@ class App(tk.Tk):
         self.release: updater.Release | None = None
         self._copy_buttons: list[ttk.Button] = []
         self._save_pending = False
+        self._live: dict[int, dict] = {}      # live Spansh records by id64
+        self._rates_path = os.path.join(state.config_dir(), "timings.json")
+        self.estimator = eta.Estimator(eta.load_rates(self._rates_path))
+        self._eta_shown: float | None = None
+        self._loading_text = ""
 
         self._build_header()
         self._build_controls()
@@ -277,6 +286,7 @@ class App(tk.Tk):
         hsb.grid(row=1, column=0, sticky="ew")
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
+        self.loading = LoadingCard(table, self.fonts)
 
         self.tree.tag_configure("stripe_a", background=theme.STRIPE_A)
         self.tree.tag_configure("stripe_b", background=theme.STRIPE_B)
@@ -440,6 +450,7 @@ class App(tk.Tk):
         self.plans.clear()
         self.planning.clear()
         self._nb_cache.clear()
+        self._live.clear()
         purpose = self._purpose_keys[self.purpose_var.get()]
         self.result_mode = mode
         self.result_max_bridges = max_bridges
@@ -454,13 +465,21 @@ class App(tk.Tk):
         self._start_worker(self._search_worker,
                            ref, radius, min_bodies, max_bodies, max_results,
                            self.anomalous_var.get(), self.elw_var.get(),
-                           mode, max_bridges, purpose, self.hide_unfit_var.get())
+                           mode, max_bridges, purpose, self.hide_unfit_var.get(),
+                           plan=self._search_plan(mode, max_results, purpose, max_bridges))
 
-    def _start_worker(self, target, *args) -> None:
+    def _start_worker(self, target, *args,
+                      plan: list[tuple[str, float]] | None = None) -> None:
+        """Run ``target`` in a thread. ``plan`` lists the phases it will go
+        through (eta.Estimator) so the loading card can estimate time left."""
         self.cancel_event.clear()
         self.search_btn.config(state="disabled")
         self.cancel_btn.config(state="normal")
         self.progress["value"] = 0
+        self.estimator.start(plan or [])
+        self._eta_shown = None
+        self._loading_text = "Starting…"
+        self._show_loading()
         self.worker = threading.Thread(target=target, args=args, daemon=True)
         self.worker.start()
 
@@ -470,14 +489,27 @@ class App(tk.Tk):
 
     def _neighbours(self, name: str) -> list[dict]:
         """spansh.neighbours with a per-search cache: nearby targets share
-        most of their bridge candidates."""
+        most of their bridge candidates. Systems already re-checked live
+        carry their live claim status, so a freshly claimed one is neither
+        offered as a bridge nor missed as competition."""
         with self._nb_lock:
-            if name in self._nb_cache:
-                return self._nb_cache[name]
-        found = spansh.neighbours(name)
-        with self._nb_lock:
-            self._nb_cache[name] = found
-        return found
+            found = self._nb_cache.get(name)
+        if found is None:
+            found = spansh.neighbours(name)
+            with self._nb_lock:
+                self._nb_cache[name] = found
+        live = self._live
+        return [spansh.overlay_live(h, live.get(h["id64"])) for h in found] if live else found
+
+    def _search_plan(self, mode: str, max_results: int, purpose: str,
+                     max_bridges: int) -> list[tuple[str, float]]:
+        limit = PURPOSE_DETAIL_LIMIT if purpose != purposes.NONE_KEY else DETAIL_FETCH_LIMIT
+        plan = [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
+                ("recheck", RECHECK_LIMIT)]
+        if mode == MODE_BRIDGE:
+            plan += [("routes", ROUTE_PLAN_TARGET),
+                     ("bridgecheck", ROUTE_PLAN_TARGET * (max_bridges + 1) / 2)]
+        return plan
 
     def _search_worker(self, ref: str, radius: float, min_bodies: int,
                        max_bodies: int, max_results: int, only_anomalous: bool,
@@ -489,10 +521,11 @@ class App(tk.Tk):
         try:
             wanted = [w for w, on in (("anomalous", only_anomalous),
                                       ("ELW", only_elw)) if on]
-            noun = (f"bridge targets (≤{max_bridges} bridges)" if bridge
+            noun = (f"bridge targets (up to {max_bridges} bridges)" if bridge
                     else "claimable systems")
             what = " ".join(wanted + [noun])
-            q.put(("status", f"Searching {what} near {ref}…"))
+            q.put(("phase", "search", max_results))
+            q.put(("status", f"Searching Spansh for {what} near {ref}"))
             hop = spansh.CLAIM_RANGE_LY
             hits = spansh.search_candidates(
                 ref, radius, min_bodies, max_bodies, max_results,
@@ -511,7 +544,8 @@ class App(tk.Tk):
                                f"bodies, relax the toggles{more}."))
                 return
 
-            q.put(("status", "Resolving nearest-populated system names…"))
+            q.put(("phase", "names", 1))
+            q.put(("status", "Looking up where each claim is bought"))
             pop_names = spansh.resolve_system_names(
                 [h["nearest_populated_id64"] for h in hits
                  if h.get("nearest_populated_id64")])
@@ -521,8 +555,11 @@ class App(tk.Tk):
             prelim = sorted(hits, key=lambda h: -purposes.prelim_rank(purpose, h))
             limit = PURPOSE_DETAIL_LIMIT if use_purpose else DETAIL_FETCH_LIMIT
             detail_ids = [h["id64"] for h in prelim[:limit]]
-            q.put(("status", f"{len(hits)} candidates found. Fetching details for "
-                             f"top {len(detail_ids)}…"))
+            q.put(("phase", "dumps", len(detail_ids)))
+            which = (f"all {len(detail_ids)}" if len(detail_ids) == len(hits)
+                     else f"the best {len(detail_ids)}")
+            q.put(("status", f"Found {len(hits)} candidates. Fetching full data for "
+                             f"{which}"))
             dumps = spansh.fetch_dumps_parallel(
                 detail_ids,
                 cancel_event=self.cancel_event,
@@ -555,9 +592,21 @@ class App(tk.Tk):
             if use_purpose:
                 fits = len(dumps) - unfit
                 summary += f", {fits} fit the purpose"
+            if self.cancel_event.is_set():
+                q.put(("done", f"Stopped: {summary}."))
+                return
+
+            rankable = [x for x in scored if x.purpose_checked]
+            rank = self._best_case if bridge else (lambda x: x.base_score)
+            top = sorted(rankable, key=rank, reverse=True)[:RECHECK_LIMIT]
+            claimed, text = self._live_check(top)
+            summary += text
             if bridge and not self.cancel_event.is_set():
-                summary += self._plan_best_first(
-                    [x for x in scored if x.purpose_checked], kept_hits, max_bridges)
+                hit_by_id = {h["id64"]: h for h in kept_hits}
+                text, plans = self._plan_best_first(
+                    [x for x in rankable if x.id64 not in claimed], hit_by_id, max_bridges)
+                summary += text
+                summary += self._check_bridges(plans, hit_by_id, max_bridges)
             q.put(("done", f"Done: {summary}."))
         except bridging.RouteCancelled:
             q.put(("done", "Route planning cancelled; select a row to plan its route."))
@@ -566,30 +615,58 @@ class App(tk.Tk):
         except Exception as exc:  # network failures, bad system name, ...
             q.put(("error", f"{type(exc).__name__}: {exc}"))
 
-    def _plan_best_first(self, scored: list[scoring.SystemScore], hits: list[dict],
-                         max_bridges: int) -> str:
+    @staticmethod
+    def _best_case(s: scoring.SystemScore) -> float:
+        return s.base_score * bridging.bridge_factor(bridging.min_bridges(s.nearest_populated))
+
+    def _live_check(self, scores: list[scoring.SystemScore]) -> tuple[set[int], str]:
+        """Re-check ``scores`` against Spansh's live records (the search index
+        can trail them by about an hour). Runs in the worker thread; returns
+        the id64s that turned out to be claimed and a summary fragment."""
+        q = self.msg_queue
+        if not scores:
+            return set(), ""
+        q.put(("phase", "recheck", len(scores)))
+        q.put(("status", f"Checking the top {len(scores)} for claims made in the "
+                         "last hour"))
+        records = spansh.fetch_live_records(
+            [x.id64 for x in scores], cancel_event=self.cancel_event,
+            progress=lambda done, total: q.put(("progress", done, total)))
+        self._live.update(records)
+        claimed = set()
+        for x in scores:
+            rec = records.get(x.id64)
+            if rec is None:
+                continue
+            why = spansh.claim_problem(rec)
+            if why:
+                claimed.add(x.id64)
+            q.put(("live", str(x.id64), why, rec.get("updated_at", "")))
+        text = f", top {len(records)} re-checked live"
+        if claimed:
+            text += f" ({len(claimed)} claimed recently)"
+        return claimed, text
+
+    def _plan_best_first(self, scored: list[scoring.SystemScore],
+                         hit_by_id: dict[int, dict], max_bridges: int
+                         ) -> tuple[str, dict[str, bridging.BridgePlan]]:
         """Plan routes in order of best-case score until the top
         ROUTE_PLAN_TARGET reachable targets all have real routes: once the
         next best case can't beat the Nth planned score, nothing unplanned
         can reach the top N. Runs in the worker thread."""
         q = self.msg_queue
-        hit_by_id = {h["id64"]: h for h in hits}
-
-        def best_case(s: scoring.SystemScore) -> float:
-            return s.base_score * bridging.bridge_factor(
-                bridging.min_bridges(s.nearest_populated))
-
+        q.put(("phase", "routes", ROUTE_PLAN_TARGET))
         actual: list[float] = []
+        plans: dict[str, bridging.BridgePlan] = {}
         planned = failed = 0
-        for s in sorted(scored, key=best_case, reverse=True):
+        for s in sorted(scored, key=self._best_case, reverse=True):
             if planned + failed >= ROUTE_PLAN_CAP:
                 break
             if len(actual) >= ROUTE_PLAN_TARGET:
                 nth = sorted(actual, reverse=True)[ROUTE_PLAN_TARGET - 1]
-                if best_case(s) <= nth:
+                if self._best_case(s) <= nth:
                     break
-            q.put(("status", f"Planning bridge routes, best first ({planned + 1}): "
-                             f"{s.name}…"))
+            q.put(("status", f"Planning bridge routes, best first: {s.name}"))
             q.put(("progress", min(len(actual), ROUTE_PLAN_TARGET), ROUTE_PLAN_TARGET))
             try:
                 plan = bridging.plan_route(
@@ -602,18 +679,51 @@ class App(tk.Tk):
             if plan.status == "ok":
                 actual.append(s.base_score * bridging.bridge_factor(
                     plan.count, plan.avg_bridge_score))
+            plans[str(s.id64)] = plan
             q.put(("route", str(s.id64), plan))
         text = f", {planned} routes planned"
         if failed:
             text += f", {failed} failed on Spansh errors"
-        return text
+        return text, plans
+
+    def _check_bridges(self, plans: dict[str, bridging.BridgePlan],
+                       hit_by_id: dict[int, dict], max_bridges: int) -> str:
+        """Re-check every bridge in ``plans`` live and re-plan any route whose
+        bridge has just been claimed. Runs in the worker thread."""
+        q = self.msg_queue
+        ids = {b.id64 for p in plans.values() if p.status == "ok" for b in p.bridges}
+        ids -= set(self._live)
+        if ids and not self.cancel_event.is_set():
+            q.put(("phase", "bridgecheck", len(ids)))
+            q.put(("status", f"Checking {len(ids)} bridge systems for fresh claims"))
+            self._live.update(spansh.fetch_live_records(
+                list(ids), cancel_event=self.cancel_event,
+                progress=lambda done, total: q.put(("progress", done, total))))
+        broken = {iid: p for iid, p in plans.items() if p.status == "ok" and any(
+            spansh.claim_problem(self._live.get(b.id64) or {}) for b in p.bridges)}
+        for iid, old in broken.items():
+            if self.cancel_event.is_set():
+                break
+            hit = hit_by_id.get(int(iid))
+            if hit is None:
+                continue
+            q.put(("status", f"A bridge to {hit['name']} was just claimed; re-planning"))
+            try:
+                plan = bridging.plan_route(hit, max_bridges, self._neighbours,
+                                           spansh.resolve_system_names, self.cancel_event)
+            except spansh.SpanshError:
+                continue
+            q.put(("route", iid, plan))
+        n = len(broken)
+        return f", {n} route{'s' if n != 1 else ''} re-planned around new claims" if n else ""
 
     def _plan_worker(self, iid: str) -> None:
         """Plan one route on demand (row selected in bridge mode)."""
         q = self.msg_queue
         hit = self.hits[iid]
         try:
-            q.put(("status", f"Planning bridge route to {hit['name']}…"))
+            q.put(("phase", "routes", 1))
+            q.put(("status", f"Planning a bridge route to {hit['name']}"))
             plan = bridging.plan_route(hit, self.result_max_bridges, self._neighbours,
                                        spansh.resolve_system_names, self.cancel_event)
             q.put(("route", iid, plan))
@@ -625,6 +735,26 @@ class App(tk.Tk):
             q.put(("route_cancelled", iid))
             q.put(("idle", f"Route planning failed: {type(exc).__name__}: {exc}"))
 
+    def _recheck_worker(self, scores: list[scoring.SystemScore],
+                        plans: dict[str, bridging.BridgePlan],
+                        hit_by_id: dict[int, dict], max_bridges: int,
+                        label: str) -> None:
+        """Re-check a reopened session: its claim data may be days old."""
+        q = self.msg_queue
+        try:
+            claimed, _text = self._live_check(scores)
+            plans = {i: p for i, p in plans.items() if int(i) not in claimed}
+            replanned = self._check_bridges(plans, hit_by_id, max_bridges) if plans else ""
+            found = (f"{len(claimed)} claimed since" if claimed
+                     else "none claimed since")
+            q.put(("idle", f"Reopened your {label}. Re-checked the top {len(scores)} "
+                           f"live: {found}{replanned}."))
+        except bridging.RouteCancelled:
+            q.put(("idle", "Re-check cancelled."))
+        except Exception as exc:
+            q.put(("idle", f"Couldn't re-check claims ({type(exc).__name__}: {exc}); "
+                           "search again before you commit."))
+
     # ------------------------------------------------------------ queue/UI --
     def _poll_queue(self) -> None:
         rows_added = False
@@ -634,10 +764,17 @@ class App(tk.Tk):
                 kind = msg[0]
                 if kind == "status":
                     self._status(msg[1])
+                    self._loading_text = msg[1]
+                elif kind == "phase":
+                    self.estimator.begin(msg[1], msg[2])
+                    self.progress["value"] = 0
                 elif kind == "progress":
                     _, done, total = msg
                     self.progress["maximum"] = total
                     self.progress["value"] = done
+                    self.estimator.progress(done, total)
+                elif kind == "live":
+                    self._set_live(msg[1], msg[2], msg[3])
                 elif kind == "row":
                     self._add_row(msg[1], msg[2])
                     rows_added = True
@@ -683,13 +820,42 @@ class App(tk.Tk):
             pass
         if rows_added:
             self._resort()
+            if self.loading.visible:
+                self._show_loading()
         self.after(100, self._poll_queue)
 
     def _finish(self) -> None:
         self.search_btn.config(state="normal")
         self.cancel_btn.config(state="disabled")
         self.progress["value"] = 0
+        self.loading.hide()
+        eta.save_rates(self._rates_path, self.estimator.finish())
         self._update_summary()
+
+    # -------------------------------------------------------- loading card --
+    def _show_loading(self) -> None:
+        ticking = self.loading.visible
+        self.loading.show(corner=bool(self.tree.get_children()))
+        if not ticking:
+            self._tick_loading()
+
+    def _tick_loading(self) -> None:
+        """Refresh the loading card a few times a second while busy."""
+        if not self.loading.visible:
+            return
+        est = self.estimator
+        left = est.remaining()
+        if left is not None and self._eta_shown is not None:
+            # Ease toward new estimates so the countdown doesn't jump about.
+            left = 0.6 * max(self._eta_shown - 0.25, 0.0) + 0.4 * left
+        self._eta_shown = left
+        parts = []
+        if est.total > 1 and est.done < est.total:
+            parts.append(f"{est.done:.0f} of {est.total:.0f}")
+        parts.append(eta.describe(left))
+        self.loading.set(self._loading_text or est.label, "  ·  ".join(parts),
+                         est.done / est.total if est.total > 1 else None)
+        self.after(250, self._tick_loading)
 
     def _row_values(self, s: scoring.SystemScore) -> list:
         iid = str(s.id64)
@@ -701,14 +867,18 @@ class App(tk.Tk):
 
         purpose_on = self.result_purpose != purposes.NONE_KEY
         fit = s.purpose
-        if s.score is None:
+        if s.claimed:
+            score = "claimed"
+        elif s.score is None:
             score = "—"
         elif purpose_on and not s.purpose_checked:
             score = "?"
         else:
             score = (("≤" if bridge_mode and s.bridge_estimate else "")
                      + ("" if s.detailed else "~") + f"{s.score:.1f}")
-        if plan is None:
+        if s.claimed:
+            bridges, route = "—", f"claimed: {s.claimed}"
+        elif plan is None:
             bridges = f"≥{bridging.min_bridges(s.nearest_populated)}"
             route = "planning…" if iid in self.planning else "not planned (select row)"
         elif plan.status == "ok":
@@ -758,10 +928,26 @@ class App(tk.Tk):
         self._schedule_save()
         s = self.results[iid]
         bridging.apply_bridge_cost(s, plan)
+        if s.claimed:
+            s.score = None
         self.tree.item(iid, values=self._row_values(s))
         self._resort()
         self._update_summary()
         self._refresh_detail_if_selected(iid)
+
+    def _set_live(self, iid: str, why: str, updated_at: str) -> None:
+        """Apply a live re-check result to a row."""
+        s = self.results.get(iid)
+        if s is None or not self.tree.exists(iid):
+            return
+        s.claimed, s.live_checked_at = why, updated_at or "unknown"
+        if why:
+            s.score = None
+        self.tree.item(iid, values=self._row_values(s))
+        self._resort()
+        self._update_summary()
+        self._refresh_detail_if_selected(iid)
+        self._schedule_save()
 
     def _refresh_detail_if_selected(self, iid: str) -> None:
         if self._selected_iid() == iid:
@@ -779,6 +965,9 @@ class App(tk.Tk):
             none = sum(1 for p in self.plans.values() if p.status == "none")
             if none:
                 parts.append(f"{none} unreachable")
+        claimed = sum(1 for s in self.results.values() if s.claimed)
+        if claimed:
+            parts.append(f"{claimed} claimed recently")
         unfit, unchecked = self.hidden
         if unfit or unchecked:
             parts.append(f"hidden: {unfit} didn't fit, {unchecked} not checked")
@@ -865,7 +1054,8 @@ class App(tk.Tk):
     def _on_select(self, _event=None) -> None:
         iid = self._selected_iid()
         if (iid and self.result_mode == MODE_BRIDGE and iid not in self.plans
-                and iid not in self.planning and not self._busy()):
+                and iid not in self.planning and not self._busy()
+                and not self.results[iid].claimed):
             self.planning.add(iid)
             self.tree.item(iid, values=self._row_values(self.results[iid]))
             self._start_worker(self._plan_worker, iid)
@@ -903,7 +1093,12 @@ class App(tk.Tk):
                 f"{s.main_star or 'star unknown'}\n", "muted")
 
         purpose_on = self.result_purpose != purposes.NONE_KEY
-        if purpose_on and not s.purpose_checked:
+        if s.claimed:
+            self._write("CLAIMED", "score")
+            self._write(f"   {s.claimed[0].upper() + s.claimed[1:]}, according to Spansh's "
+                        f"live data{self._seen(s.live_checked_at)}. Pick another system.\n",
+                        "bad")
+        elif purpose_on and not s.purpose_checked:
             self._write("NOT CHECKED", "score")
             self._write(f"   no full system record was fetched (only the top "
                         f"{PURPOSE_DETAIL_LIMIT} candidates for this purpose get one); "
@@ -932,10 +1127,23 @@ class App(tk.Tk):
                         "   search data only; the true score is likely higher", "muted")
                 self._write("\n")
 
+        if s.claimed:
+            pass
+        elif s.live_checked_at:
+            self._write("✓ ", "good")
+            self._write(f"Still unclaimed in Spansh's live data"
+                        f"{self._seen(s.live_checked_at)}. Check the galaxy map's "
+                        "colonisation view before you commit.\n", "muted")
+        else:
+            self._write(f"Claim status not re-checked live (only the top {RECHECK_LIMIT} "
+                        "are); Spansh's search can be an hour behind.\n", "faint")
+
         if purpose_on and s.purpose is not None:
             self._purpose_detail(s)
 
-        if bridge_mode:
+        if s.claimed:
+            self.route_view.message(f"Claimed: {s.claimed}")
+        elif bridge_mode:
             self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'} "
                     f"({s.nearest_populated:.1f} LY; claim range "
                     f"{spansh.CLAIM_RANGE_LY:.0f} LY)\n", "muted")
@@ -975,6 +1183,15 @@ class App(tk.Tk):
             self._write(f"bridge cost ({'best case, ' if s.bridge_estimate else ''}"
                     f"{s.bridges} bridge{'s' if s.bridges != 1 else ''})\n", "bad")
         t.config(state="disabled")
+
+    @staticmethod
+    def _seen(updated_at: str) -> str:
+        """' (updated 2 hours ago)' from a Spansh ISO timestamp, or ''."""
+        try:
+            when = calendar.timegm(time.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ"))
+        except (TypeError, ValueError):
+            return ""
+        return f" (last report {state.age_text(when)})"
 
     def _bar(self, frac: float) -> None:
         n = max(1, round(14 * frac)) if frac > 0 else 0
@@ -1220,6 +1437,7 @@ class App(tk.Tk):
         self.planning.clear()
         self._nb_cache.clear()
         self.plans = plans
+        self._live.clear()
         self.result_mode = results.get("mode", MODE_DIRECT)
         self.result_max_bridges = int(results.get("max_bridges", 0))
         self.result_purpose = results.get("purpose", purposes.NONE_KEY)
@@ -1246,8 +1464,29 @@ class App(tk.Tk):
         else:
             self._show_detail(None)
         when = (f" from {state.age_text(self.searched_at)}" if self.searched_at else "")
-        self._status(f"Reopened your {label}{when}. Claims may have changed since, so "
-                     "search again before you commit to a system.")
+        self._status(f"Reopened your {label}{when}.")
+        self._start_recheck(f"{label}{when}")
+
+    def _start_recheck(self, label: str) -> None:
+        """Re-check the top rows of reopened results against live data."""
+        if self._busy():
+            return
+        self._live.clear()
+        bridge = self.result_mode == MODE_BRIDGE
+        rank = self._best_case if bridge else (lambda x: x.base_score)
+        top = sorted((x for x in self.results.values()
+                      if x.purpose_checked and not x.claimed),
+                     key=rank, reverse=True)[:RECHECK_LIMIT]
+        if not top:
+            return
+        plans = {i: p for i, p in self.plans.items()
+                 if bridge and p.status == "ok" and not self.results[i].claimed}
+        hit_by_id = {int(i): h for i, h in self.hits.items()}
+        bridge_ids = {b.id64 for p in plans.values() for b in p.bridges}
+        plan = [("recheck", len(top))] + ([("bridgecheck", len(bridge_ids))]
+                                          if bridge_ids else [])
+        self._start_worker(self._recheck_worker, top, plans, hit_by_id,
+                           self.result_max_bridges, label, plan=plan)
 
     def _save_snapshot(self) -> None:
         if not self.results or not self.query:

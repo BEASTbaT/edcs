@@ -98,6 +98,10 @@ class SystemScore:
     meta_score: float = 0.0
     purpose: object = None         # purposes.PurposeFit, or None
     purpose_checked: bool = True   # False: no full record, fit unknown
+    # Live re-check (spansh.claim_problem): why it's no longer claimable,
+    # and when Spansh last saw it.
+    claimed: str = ""
+    live_checked_at: str = ""      # Spansh updated_at of the live record
 
     @property
     def spansh_url(self) -> str:

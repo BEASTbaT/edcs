@@ -86,11 +86,24 @@ so the results line up with what you'll see when you plan the build there.
   and to Spansh's own bridge plotter as a second opinion.
 - **A full score breakdown** showing exactly why a system ranked where it did.
 
+### Fresh claim status
+Spansh's search can run about an hour behind its live data. Once a search
+finishes, EDCS re-checks the top 30 results live, plus every bridge in the
+planned routes. Anything claimed in the meantime is greyed out and labelled
+with the reason. If a bridge was just taken, the route is re-planned around
+it. The detail panel tells you whether a system was re-checked and when
+Spansh last heard about it.
+
+While a search runs, the results area shows what's happening, how far along
+it is and roughly how many seconds are left. The estimate learns how fast
+searches run on your connection, so it gets better the more you use it.
+
 ### Pick up where you left off
 EDCS reopens exactly as you left it: the same search, results, planned
 routes and selected system. Use **Save** to keep a search you want to come
 back to, such as a bridge route you're halfway through building, and open it
-again any time from **Saved**.
+again any time from **Saved**. Reopened results are re-checked for new
+claims straight away, since they may be days old.
 
 ## How systems are ranked
 
@@ -111,8 +124,9 @@ Without a purpose, systems are ranked on general colonisation value:
 
 - **Check in-game before you commit.** Claims are first come, first served.
   A new claim only shows up in community data once someone running a data
-  uploader (EDMC, EDDiscovery and similar) visits the system, and the
-  in-game galaxy map's colonisation view is the only complete picture.
+  uploader (EDMC, EDDiscovery and similar) visits the system. The live
+  re-check catches everything Spansh knows about, but the in-game galaxy
+  map's colonisation view is the only complete picture.
 - **The bubble is picked clean.** Near Sol the only "empty" systems left are
   ones that can't be claimed. Good claims start about 150 LY out, so search
   from a frontier system.
