@@ -1,13 +1,15 @@
 """Canvas strip that draws a claim route: populated start -> bridges -> target.
 
 Edges carry the hop distance; hops on the claim limit are drawn amber and
-dashed. Bridge nodes are coloured by bridge score.
+dashed. Bridge nodes are coloured by bridge score. Clicking a node hands its
+system name to on_click (the app copies it).
 """
 
 from __future__ import annotations
 
 import tkinter as tk
 from dataclasses import dataclass
+from typing import Callable
 
 import theme
 
@@ -25,10 +27,12 @@ class RouteNode:
 class RouteView(tk.Canvas):
     HEIGHT = 112
 
-    def __init__(self, master, fonts: theme.Fonts) -> None:
+    def __init__(self, master, fonts: theme.Fonts,
+                 on_click: Callable[[str], None] | None = None) -> None:
         super().__init__(master, height=self.HEIGHT, background=theme.SURFACE,
                          highlightthickness=0, borderwidth=0)
         self.fonts = fonts
+        self.on_click = on_click
         self._nodes: list[RouteNode] = []
         self._message = ""
         self.bind("<Configure>", lambda _e: self._redraw())
@@ -57,6 +61,9 @@ class RouteView(tk.Canvas):
                              font=self.fonts.italic)
             return
 
+        if self.on_click:
+            self.create_text(w - 4, 2, anchor="ne", text="click a system to copy its name",
+                             fill=theme.FAINT, font=self.fonts.small)
         n = len(self._nodes)
         # Each node gets an equal slot; end nodes sit half a label in from
         # the edges so their names aren't clipped.
@@ -78,23 +85,29 @@ class RouteView(tk.Canvas):
                                  fill=theme.WARN if node.edge_warn else theme.MUTED,
                                  font=self.fonts.small)
 
-        for x, node in zip(xs, self._nodes):
+        for i, (x, node) in enumerate(zip(xs, self._nodes)):
+            tag = f"node{i}"
             if node.kind == "start":
                 r, fill, ring = 7, theme.INFO, theme.INFO
             elif node.kind == "target":
                 r, fill, ring = 10, theme.ACCENT, theme.ACCENT
                 self.create_oval(x - 15, y - 15, x + 15, y + 15, outline=theme.ACCENT_DIM,
-                                 width=2)
+                                 width=2, tags=tag)
             else:
                 fill = theme.quality_colour(node.score or 0.0)
                 r, ring = 8, fill
-            self.create_oval(x - r, y - r, x + r, y + r, fill=fill, outline=ring)
+            self.create_oval(x - r, y - r, x + r, y + r, fill=fill, outline=ring, tags=tag)
             name_font = self.fonts.bold if node.kind == "target" else self.fonts.small
             self.create_text(x, y + 26, text=self._fit(node.name, name_font, label_w),
-                             fill=theme.TEXT, font=name_font)
+                             fill=theme.TEXT, font=name_font, tags=tag)
             if node.caption:
                 cap_colour = (theme.quality_colour(node.score) if node.score is not None
                               else theme.MUTED)
                 self.create_text(x, y + 44, text=self._fit(node.caption, self.fonts.small,
                                                            label_w),
-                                 fill=cap_colour, font=self.fonts.small)
+                                 fill=cap_colour, font=self.fonts.small, tags=tag)
+            if self.on_click:
+                self.tag_bind(tag, "<Button-1>",
+                              lambda _e, name=node.name: self.on_click(name))
+                self.tag_bind(tag, "<Enter>", lambda _e: self.configure(cursor="hand2"))
+                self.tag_bind(tag, "<Leave>", lambda _e: self.configure(cursor=""))

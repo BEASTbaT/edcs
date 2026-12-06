@@ -13,8 +13,10 @@ import time
 
 import requests
 
+import version
+
 BASE_URL = "https://spansh.co.uk/api"
-USER_AGENT = "ED-Colonization-Finder/1.0 (personal tool)"
+USER_AGENT = f"{version.APP_NAME}/{version.VERSION} (+https://github.com/{version.RELEASES_REPO})"
 
 # Frontier's claim requirement: an unpopulated system within this many LY of
 # an inhabited system can be claimed at a System Colonisation Contact.

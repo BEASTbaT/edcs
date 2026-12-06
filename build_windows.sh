@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a standalone Windows .exe from Linux using Wine + Windows Python + PyInstaller.
 #
-# Output: dist/ColonizationFinder.exe (single file, no Python needed on the target PC)
+# Output: dist/EDCS-windows-x64.exe (single file, no Python needed on the target PC)
 #
 # Uses its own Wine prefix (default ~/.cache/colonization-finder-wine) so your
 # regular ~/.wine is left alone. First run downloads and installs Windows
@@ -10,7 +10,8 @@
 set -euo pipefail
 
 PY_VERSION="${PY_VERSION:-3.12.10}"
-APP_NAME="ColonizationFinder"
+APP_NAME="EDCS"
+ASSET="EDCS-windows-x64.exe"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 export WINEPREFIX="${WINEPREFIX:-$HOME/.cache/colonization-finder-wine}"
@@ -45,14 +46,15 @@ echo ">> Installing build dependencies"
 wine "$PY_EXE" -m pip install --disable-pip-version-check -q --upgrade pip
 wine "$PY_EXE" -m pip install --disable-pip-version-check -q --upgrade pyinstaller requests
 
-echo ">> Building $APP_NAME.exe"
+echo ">> Building $ASSET"
 cd "$HERE"
-rm -rf build "dist/$APP_NAME.exe" "$APP_NAME.spec"
+rm -rf build/windows "dist/$ASSET"
 wine "$PY_EXE" -m PyInstaller --noconfirm --clean --onefile --windowed \
-    --name "$APP_NAME" app.py
+    --name "$APP_NAME" --icon assets/edcs.ico --add-data "assets:assets" \
+    --workpath build/windows --specpath build/windows app.py
 wineserver -w
-rm -rf build "$APP_NAME.spec"
+mv "dist/$APP_NAME.exe" "dist/$ASSET"
 
 echo
-echo ">> Done: $HERE/dist/$APP_NAME.exe"
-ls -lh "dist/$APP_NAME.exe"
+echo ">> Done: $HERE/dist/$ASSET"
+ls -lh "dist/$ASSET"

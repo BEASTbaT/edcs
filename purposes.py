@@ -450,41 +450,41 @@ def _count(types: list[str], *codes: str) -> int:
 
 PURPOSES: dict[str, Purpose] = {p.key: p for p in (
     Purpose("supply", "Construction supply",
-            "Markets for colonisation materials: refinery, industrial, high tech and "
-            "agriculture ports on separate bodies.",
+            "A system that can sell what colonisation eats: refinery, industrial, high "
+            "tech and agriculture markets, each on its own body.",
             eval_supply,
             lambda t: (min(_count(t, "rb", "ri"), 2) + min(_count(t, "ib", "ri", "gg"), 2)
                        + min(_count(t, "gg", "elw", "aw", "bh", "ns", "wd"), 2)
                        + min(_count(t, "ww", "elw", "rb", "hmc"), 2))),
     Purpose("highpop", "High population / high tech",
-            "Tier 3 port at an ELW or water world for population, high-tech ports, and "
-            "bio/geo surfaces for high-tech settlements.",
+            "A big population hub. Needs an Earth-like or water world for a Tier 3 "
+            "port, plus bio or geo surfaces for high-tech settlements.",
             eval_highpop_hightech,
             lambda t: _count(t, "elw") * 6 + _count(t, "ww") * 4
             + _count(t, "aw", "gg", "bh", "ns", "wd")),
     Purpose("refinery", "Refinery",
-            "Rocky and rocky-ice bodies for refinery ground + space ports and Refinery "
-            "Hubs (Mega Guide case study #1).",
+            "Plain rocky and rocky-ice worlds you can land on, for refinery ports and a "
+            "Refinery Hub on the ground.",
             eval_refinery,
             lambda t: _count(t, "ri") * 3 + _count(t, "rb") * 2 + _count(t, "hmc", "ib")),
     Purpose("agriculture", "Agriculture",
-            "Water worlds and rocky/HMC bodies with bio that are not tidally locked "
-            "(Mega Guide case study #2).",
+            "Water worlds and rocky worlds with life on them. Worlds tidally locked to "
+            "their star make poor farms.",
             eval_agriculture,
             lambda t: _count(t, "ww") * 4 + _count(t, "rb") * 2 + _count(t, "elw", "hmc")),
     Purpose("extraction", "Extraction / mining",
-            "HMC and metal-rich bodies, rings for asteroid bases, volcanism, high "
+            "Metal-rich worlds, rings for asteroid bases, volcanic surfaces and healthy "
             "reserves.",
             eval_extraction,
             lambda t: _count(t, "hmc", "mrb") * 2 + _count(t, "gg", "rb")),
     Purpose("tourism", "Tourism",
-            "Black holes, neutron stars, white dwarfs and ELW/water/ammonia worlds, "
-            "boosted by bio/geo.",
+            "Sights worth flying out for: black holes, neutron stars, white dwarfs and "
+            "Earth-like, water or ammonia worlds.",
             eval_tourism,
             lambda t: _count(t, "bh", "ns") * 5 + _count(t, "wd", "elw") * 4
             + _count(t, "ww", "aw") * 3),
     Purpose("exobio", "Exobiology / science",
-            "Biological signals on landable bodies for research settlements and "
+            "Landable worlds with plenty of life on them, for research settlements and "
             "Scientific Hubs.",
             eval_exobiology,
             lambda t: _count(t, "hmc", "rb", "ib", "ri", "mrb")),

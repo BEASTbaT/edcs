@@ -1,0 +1,96 @@
+# Tests and both builds, on every push and pull request.
+#
+# The repo is public, so Actions minutes are free and there's no reason to
+# hold builds back for on-demand runs. Each build is launched once with
+# --smoke-test, which opens the window and closes it again: that catches a
+# bundle that is missing Tk or the icon, which the unit tests can't.
+#
+# release.yml reuses this workflow (workflow_call) so a release ships exactly
+# what was tested here.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+# When release.yml calls this, github.workflow is "Release", so a release
+# never shares a group with (or gets cancelled by) an ordinary build.
+concurrency:
+  group: ${{ github.workflow }}-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Build' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install requests
+      - run: python -m unittest discover tests -v
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install pyinstaller requests
+      - name: Build the exe
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean --onefile --windowed \
+            --name EDCS --icon assets/edcs.ico --add-data "assets:assets" app.py
+          mv dist/EDCS.exe dist/EDCS-windows-x64.exe
+          ls -l dist
+      # A --windowed exe has no console, so judge it by its exit code.
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\EDCS-windows-x64.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "EDCS did not exit within 60 s" }
+          if ($p.ExitCode -ne 0) { throw "EDCS exited with code $($p.ExitCode)" }
+          "smoke test passed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EDCS-windows
+          path: dist/EDCS-windows-x64.exe
+          if-no-files-found: error
+
+  linux:
+    needs: test
+    # The AppImage runs on distros with this glibc or newer, so build on the
+    # oldest Ubuntu GitHub still offers rather than ubuntu-latest.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Tk and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libtk8.6 tk8.6 xvfb
+      - name: Build the AppImage
+        env:
+          PYTHON: python
+        run: ./build_appimage.sh
+      - name: Smoke test
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: timeout 60 xvfb-run -a ./dist/EDCS-linux-x86_64.AppImage --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EDCS-linux
+          path: dist/EDCS-linux-x86_64.AppImage
+          if-no-files-found: error

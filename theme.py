@@ -118,6 +118,14 @@ def apply(root: tk.Tk) -> Fonts:
            foreground=[("disabled", MUTED)],
            bordercolor=[("disabled", ACCENT_DIM)])
     st.configure("Small.TButton", font=fonts.small, padding=(9, 3))
+    st.configure("Copy.TButton", font=fonts.small, padding=(6, 0), background=SURFACE,
+                 lightcolor=SURFACE, darkcolor=SURFACE, foreground=MUTED)
+    st.map("Copy.TButton", foreground=[("active", ACCENT)])
+    st.configure("Small.TMenubutton", font=fonts.small, padding=(9, 3), background=SURFACE_2,
+                 foreground=TEXT, bordercolor=BORDER, lightcolor=SURFACE_2,
+                 darkcolor=SURFACE_2, arrowcolor=ACCENT)
+    st.map("Small.TMenubutton", background=[("active", HOVER)],
+           bordercolor=[("active", ACCENT)])
 
     st.configure("TCombobox", fieldbackground=SURFACE_2, background=SURFACE_2,
                  foreground=TEXT, arrowcolor=ACCENT, bordercolor=BORDER,

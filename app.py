@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Elite Dangerous Colonization Finder — GUI.
+"""EDCS (Elite Dangerous Colonization Scout) — GUI.
 
 Finds claimable systems near a reference system via the Spansh API and ranks
 them by colonization-meta value (building slots, rings, high-value worlds,
@@ -10,19 +10,25 @@ their score per bridge. Run with:  python3 app.py
 
 from __future__ import annotations
 
+import os
 import queue
 import re
+import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from collections import OrderedDict
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import bridging
 import purposes
 import scoring
 import spansh
+import state
 import theme
+import updater
+import version
 from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
@@ -69,10 +75,11 @@ MODE_BRIDGE = "bridge"
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("ED Colonization Finder")
+        self.title(f"{version.APP_NAME} — {version.APP_FULL_NAME}")
         self.geometry("1400x900")
         self.minsize(1100, 680)
         self.fonts = theme.apply(self)
+        self._set_icon()
 
         self.results: dict[str, scoring.SystemScore] = {}
         self.hits: dict[str, dict] = {}                     # raw search hits by iid
@@ -89,6 +96,11 @@ class App(tk.Tk):
         self.cancel_event = threading.Event()
         self.msg_queue: queue.Queue = queue.Queue()
         self._sort_state = ("score", True)
+        self.query: dict | None = None        # settings of the search shown
+        self.searched_at: float | None = None
+        self.release: updater.Release | None = None
+        self._copy_buttons: list[ttk.Button] = []
+        self._save_pending = False
 
         self._build_header()
         self._build_controls()
@@ -98,7 +110,20 @@ class App(tk.Tk):
         self._on_purpose_change()
         self._apply_columns(MODE_DIRECT, purposes.NONE_KEY)
         self._show_detail(None)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll_queue)
+        self.after(150, self._restore_last_session)
+        updater.cleanup_previous()
+        threading.Thread(target=self._check_for_update, daemon=True).start()
+
+    def _set_icon(self) -> None:
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(base, "assets", "edcs.png")
+        try:
+            self._icon = tk.PhotoImage(file=path)
+            self.iconphoto(True, self._icon)
+        except (tk.TclError, OSError):
+            pass  # no icon is fine
 
     # ------------------------------------------------------------- layout --
     def _build_header(self) -> None:
@@ -106,8 +131,9 @@ class App(tk.Tk):
         hdr.pack(fill="x")
         left = ttk.Frame(hdr)
         left.pack(side="left")
-        ttk.Label(left, text="COLONIZATION FINDER", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(left, text="Elite Dangerous claim & bridge scout  ·  live data from Spansh",
+        ttk.Label(left, text=version.APP_NAME, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(left, text=f"{version.APP_FULL_NAME}  ·  v{version.VERSION}  ·  "
+                             "live data from Spansh",
                   style="Muted.TLabel").pack(anchor="w")
 
         self.mode_var = tk.StringVar(value=MODE_DIRECT)
@@ -117,6 +143,8 @@ class App(tk.Tk):
             ttk.Radiobutton(seg, text=text, value=value, variable=self.mode_var,
                             style="Segment.TRadiobutton",
                             command=self._on_mode_change).pack(side="left")
+        # Shown only when a newer release exists.
+        self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
     def _field(self, parent, label: str) -> ttk.Frame:
         box = ttk.Frame(parent, style="Card.TFrame")
@@ -212,7 +240,7 @@ class App(tk.Tk):
         self.bind("<Escape>", lambda _e: self.cancel_search() if self._busy() else None)
 
     def _build_body(self) -> None:
-        panes = ttk.PanedWindow(self, orient="vertical")
+        panes = self.panes = ttk.PanedWindow(self, orient="vertical")
         panes.pack(fill="both", expand=True, padx=16, pady=(10, 0))
 
         # --- results
@@ -220,6 +248,15 @@ class App(tk.Tk):
         top = ttk.Frame(results, style="Card.TFrame")
         top.pack(fill="x", pady=(0, 6))
         ttk.Label(top, text="RESULTS", style="Section.TLabel").pack(side="left")
+        ttk.Button(top, text="Save", style="Small.TButton",
+                   command=self._save_snapshot).pack(side="left", padx=(14, 2))
+        self.saves_btn = ttk.Menubutton(top, text="Saved", style="Small.TMenubutton")
+        self.saves_menu = tk.Menu(self.saves_btn, tearoff=False, background=theme.SURFACE_2,
+                                  foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                                  activeforeground="#ffd9b3", borderwidth=0,
+                                  postcommand=self._fill_saves_menu)
+        self.saves_btn["menu"] = self.saves_menu
+        self.saves_btn.pack(side="left", padx=2)
         self.summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.summary_var, style="CardMuted.TLabel").pack(side="right")
 
@@ -265,8 +302,7 @@ class App(tk.Tk):
         actions.pack(side="right")
         for group, buttons in (
             ("COPY", (("Name", self._copy_name),
-                      ("Start system", self._copy_beacon_name),
-                      ("First bridge", self._copy_first_bridge))),
+                      ("Whole route", self._copy_route))),
             ("OPEN", (("Spansh", lambda: self._open_link("spansh")),
                       ("Bridge plotter", self._open_bridge_plotter),
                       ("Raven", lambda: self._open_link("raven")),
@@ -279,7 +315,8 @@ class App(tk.Tk):
                 ttk.Button(actions, text=text, style="Small.TButton",
                            command=cmd).pack(side="left", padx=2)
 
-        self.route_view = RouteView(details, self.fonts)
+        self.route_view = RouteView(details, self.fonts,
+                                    on_click=lambda name: self._copy(name, "system"))
         self.route_view.pack(fill="x", pady=(4, 6))
         tk.Frame(details, height=1, background=theme.BORDER).pack(fill="x", pady=(0, 8))
 
@@ -335,32 +372,31 @@ class App(tk.Tk):
         self.max_bridges_spin.config(state="normal" if bridge else "disabled")
         self.bridges_box.label.configure(  # type: ignore[attr-defined]
             foreground=theme.ACCENT if bridge else theme.FAINT)
-        common = ("unpopulated, unclaimed, no stations or factions (fleet carriers "
-                  "ignored), no permit")
+        reach = f"{spansh.CLAIM_RANGE_LY:.0f} LY"
         if bridge:
             self.hint_var.set(
-                f"Bridge targets: {common}; more than {spansh.CLAIM_RANGE_LY:.0f} LY from "
-                "inhabited space but reachable within the bridge limit. Score = base × "
-                f"{1 - bridging.BRIDGE_COST_MIN:.2f}–{1 - bridging.BRIDGE_COST_MAX:.2f} "
-                "per bridge (better bridge systems cost less). Routes are planned best-"
-                f"first until the top {ROUTE_PLAN_TARGET} are real; ≤ marks a best-case "
-                "score whose route isn't planned yet (select the row to plan it).")
+                f"Looks for empty systems that are too far out to claim directly (more "
+                f"than {reach} from anyone), but that you can reach by building a chain of "
+                "cheap outposts. Fewer and better stepping stones rank higher. The most "
+                "promising routes are worked out for you; a score marked ≤ is still a "
+                "guess, so click the row and its route gets planned.")
         else:
             self.hint_var.set(
-                f"Direct claims: {common}; within {spansh.CLAIM_RANGE_LY:.0f} LY of an "
-                "inhabited system, so claimable right now. Enter runs the search, Esc "
-                "cancels, double-click opens Spansh.")
+                f"Looks for empty systems within {reach} of inhabited space, so you can "
+                "claim them today. Anything with stations, a controlling faction or a "
+                "permit lock is left out; fleet carriers don't count. Press Enter to "
+                "search, Esc to stop, and double-click a row to open it on Spansh.")
 
     def _on_purpose_change(self) -> None:
         key = self._purpose_keys[self.purpose_var.get()]
         if key == purposes.NONE_KEY:
-            self.purpose_blurb_var.set("Ranks by the general colonisation meta (slots, "
-                                       "rings, valuable worlds, signals, layout).")
+            self.purpose_blurb_var.set("Ranks systems on general colonisation value: room "
+                                       "to build, rings, valuable worlds, signals and a "
+                                       "tidy layout.")
             self.hide_unfit_check.state(["disabled"])
         else:
             p = purposes.PURPOSES[key]
-            self.purpose_blurb_var.set(f"{p.blurb} Score = purpose fit out of 100; the "
-                                       "general meta stays in the META column.")
+            self.purpose_blurb_var.set(p.blurb)
             self.hide_unfit_check.state(["!disabled"])
 
     def _apply_columns(self, mode: str, purpose: str) -> None:
@@ -410,6 +446,8 @@ class App(tk.Tk):
         self.result_purpose = purpose
         self.hidden = (0, 0)
         self._sort_state = ("score", True)
+        self.query = self._settings()
+        self.searched_at = time.time()
         self._apply_columns(mode, purpose)
         self._update_summary()
         self._show_detail(None)
@@ -614,6 +652,7 @@ class App(tk.Tk):
                 elif kind == "done":
                     self._status(msg[1])
                     self._finish()
+                    self._schedule_save()
                     if not self.cancel_event.is_set():
                         self._on_select()  # plan a row picked while busy
                 elif kind == "idle":
@@ -621,6 +660,21 @@ class App(tk.Tk):
                     self._finish()
                     if not self.cancel_event.is_set():
                         self._on_select()
+                elif kind == "update":
+                    self._show_update(msg[1])
+                elif kind == "update_progress":
+                    _, done, total = msg
+                    self.progress["maximum"] = max(total, 1)
+                    self.progress["value"] = done
+                    if total:
+                        self._status(f"Downloading update… {done / total:.0%}")
+                elif kind == "update_ready":
+                    self._finish_update(msg[1])
+                elif kind == "update_failed":
+                    self.progress["value"] = 0
+                    self.update_btn.state(["!disabled"])
+                    self._status("Update failed.")
+                    messagebox.showerror("Update failed", msg[1])
                 elif kind == "error":
                     self._status("Error.")
                     self._finish()
@@ -701,6 +755,7 @@ class App(tk.Tk):
         if not self.tree.exists(iid):
             return  # results were replaced by a newer search
         self.plans[iid] = plan
+        self._schedule_save()
         s = self.results[iid]
         bridging.apply_bridge_cost(s, plan)
         self.tree.item(iid, values=self._row_values(s))
@@ -819,10 +874,20 @@ class App(tk.Tk):
     def _write(self, text: str, *tags: str) -> None:
         self.detail_text.insert("end", text, tags)
 
+    def _copy_button(self, name: str, what: str = "system") -> None:
+        """A small Copy button inline in the detail text."""
+        btn = ttk.Button(self.detail_text, text="Copy", style="Copy.TButton", width=5,
+                         cursor="hand2", command=lambda: self._copy(name, what))
+        self.detail_text.window_create("end", window=btn, padx=6, align="center")
+        self._copy_buttons.append(btn)
+
     def _show_detail(self, s: scoring.SystemScore | None) -> None:
         t = self.detail_text
         t.config(state="normal")
         t.delete("1.0", "end")
+        for btn in self._copy_buttons:
+            btn.destroy()
+        self._copy_buttons.clear()
         if s is None:
             self._write("Select a system to see its score breakdown and claim route.", "faint")
             t.config(state="disabled")
@@ -833,7 +898,8 @@ class App(tk.Tk):
         plan = self.plans.get(str(s.id64))
 
         self._write(s.name, "title")
-        self._write(f"   {s.distance:.1f} LY from reference  ·  {s.body_count} bodies  ·  "
+        self._copy_button(s.name)
+        self._write(f"  {s.distance:.1f} LY from reference  ·  {s.body_count} bodies  ·  "
                 f"{s.main_star or 'star unknown'}\n", "muted")
 
         purpose_on = self.result_purpose != purposes.NONE_KEY
@@ -877,8 +943,10 @@ class App(tk.Tk):
         else:
             self._write("Beacon pickup: ", "muted")
             self._write(f"{s.nearest_populated_name or 'unknown system'}", "info")
-            self._write(f"  ({s.nearest_populated:.1f} LY away; buy the claim at its "
-                    "System Colonisation Contact)\n", "muted")
+            if s.nearest_populated_name:
+                self._copy_button(s.nearest_populated_name, "beacon-pickup system")
+            self._write(f"  {s.nearest_populated:.1f} LY away; buy the claim at its "
+                    "System Colonisation Contact\n", "muted")
             self.route_view.show([
                 RouteNode(s.nearest_populated_name or "nearest populated", "start",
                           "beacon pickup"),
@@ -966,14 +1034,24 @@ class App(tk.Tk):
         for note in plan.competing:
             self._write(f"⚠ {note}\n", "warn")
 
-        self._write("BRIDGES\n", "section")
+        self._write("ROUTE\n", "section")
+        self._write("Start  ", "faint")
+        self._write(plan.anchor_name or "nearest populated system", "info")
+        if plan.anchor_name:
+            self._copy_button(plan.anchor_name, "first-claim system")
+        self._write("  buy the first claim here\n", "muted")
         for n, b in enumerate(plan.bridges, 1):
-            self._write(f"{n}. ", "faint")
+            self._write(f"{n}.  ", "faint")
             self._write(b.name, "bold")
-            self._write(f"   {b.score:.1f}/10", "good" if b.score >= 7 else
+            self._copy_button(b.name, f"bridge {n} system")
+            self._write(f"  {b.score:.1f}/10", "good" if b.score >= 7 else
                     "warn" if b.score >= 4 else "bad")
             self._write(f"   {b.hop_ly:.1f} LY hop\n", "muted")
             self._write("; ".join(b.notes) + "\n", "muted", "indent")
+        self._write("Target  ", "faint")
+        self._write(s.name, "bold")
+        self._copy_button(s.name, "target system")
+        self._write(f"  {plan.final_hop_ly:.1f} LY hop\n", "muted")
 
     # --------------------------------------------------------------- actions --
     def _copy(self, text: str, what: str) -> None:
@@ -986,32 +1064,26 @@ class App(tk.Tk):
         if s:
             self._copy(s.name, "system")
 
-    def _copy_beacon_name(self) -> None:
-        s = self._selected()
-        if not s:
-            return
+    def _route_names(self, s: scoring.SystemScore) -> list[str]:
         if self.result_mode == MODE_BRIDGE:
             plan = self.plans.get(str(s.id64))
-            if plan and plan.anchor_name:
-                self._copy(plan.anchor_name, "first-claim system")
-            else:
-                self._status("Plan the bridge route first; the first claim is "
-                             "bought at the system the route starts from.")
-            return
-        if not s.nearest_populated_name:
-            self._status("No beacon-pickup system name known for this row.")
-            return
-        self._copy(s.nearest_populated_name, "beacon-pickup system")
+            if not plan or plan.status != "ok":
+                return []
+            return ([plan.anchor_name] if plan.anchor_name else []) + [
+                b.name for b in plan.bridges] + [s.name]
+        return ([s.nearest_populated_name] if s.nearest_populated_name else []) + [s.name]
 
-    def _copy_first_bridge(self) -> None:
+    def _copy_route(self) -> None:
         s = self._selected()
         if not s:
             return
-        plan = self.plans.get(str(s.id64))
-        if plan and plan.first_claim:
-            self._copy(plan.first_claim, "first bridge system")
-        else:
-            self._status("No planned bridge route for this row (bridge mode only).")
+        names = self._route_names(s)
+        if len(names) < 2:
+            self._status("No route for this row yet; select it in bridge mode to plan one.")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(" → ".join(names))
+        self._status(f"Copied the route ({len(names)} systems) to the clipboard.")
 
     def _open_bridge_plotter(self) -> None:
         s = self._selected()
@@ -1036,6 +1108,276 @@ class App(tk.Tk):
     def _status(self, text: str) -> None:
         self.status_var.set(text)
 
+    # ----------------------------------------------------------- snapshots --
+    def _settings(self) -> dict:
+        return {
+            "mode": self.mode_var.get(),
+            "reference": self.ref_var.get().strip(),
+            "radius": self.radius_var.get(),
+            "min_bodies": self.min_bodies_var.get(),
+            "max_bodies": self.max_bodies_var.get(),
+            "candidates": self.max_results_var.get(),
+            "max_bridges": self.max_bridges_var.get(),
+            "purpose": self._purpose_keys[self.purpose_var.get()],
+            "hide_unfit": self.hide_unfit_var.get(),
+            "anomalous": self.anomalous_var.get(),
+            "elw": self.elw_var.get(),
+        }
+
+    def _apply_settings(self, cfg: dict) -> None:
+        names = {key: name for key, name in purposes.CHOICES}
+        for var, key in ((self.ref_var, "reference"), (self.radius_var, "radius"),
+                         (self.min_bodies_var, "min_bodies"),
+                         (self.max_bodies_var, "max_bodies"),
+                         (self.max_results_var, "candidates"),
+                         (self.max_bridges_var, "max_bridges")):
+            if key in cfg:
+                var.set(str(cfg[key]))
+        for var, key in ((self.hide_unfit_var, "hide_unfit"),
+                         (self.anomalous_var, "anomalous"), (self.elw_var, "elw")):
+            if key in cfg:
+                var.set(bool(cfg[key]))
+        if cfg.get("mode") in (MODE_DIRECT, MODE_BRIDGE):
+            self.mode_var.set(cfg["mode"])
+        if cfg.get("purpose") in names:
+            self.purpose_var.set(names[cfg["purpose"]])
+        self._on_mode_change()
+        self._on_purpose_change()
+
+    def _snapshot(self) -> dict:
+        snap: dict = {"settings": self._settings(), "window": {
+            "geometry": self.geometry(),
+            "sash": self.panes.sashpos(0) if self.panes.winfo_ismapped() else None,
+        }}
+        if self.results and self.query:
+            order = list(self.tree.get_children())
+            snap["results"] = {
+                "query": self.query,
+                "searched_at": self.searched_at,
+                "mode": self.result_mode,
+                "max_bridges": self.result_max_bridges,
+                "purpose": self.result_purpose,
+                "hidden": list(self.hidden),
+                "sort": list(self._sort_state),
+                "selected": self._selected_iid(),
+                "scores": [state.score_to_dict(self.results[i]) for i in order
+                           if i in self.results],
+                "hits": {i: self.hits[i] for i in order if i in self.hits},
+                "plans": {i: state.plan_to_dict(p) for i, p in self.plans.items()},
+            }
+        return snap
+
+    def _schedule_save(self) -> None:
+        """Save the session soon; bursts of route updates coalesce into one write."""
+        if not self._save_pending:
+            self._save_pending = True
+            self.after(2000, self._save_session)
+
+    def _save_session(self) -> None:
+        self._save_pending = False
+        try:
+            state.save_session(self._snapshot())
+        except OSError as exc:
+            self._status(f"Couldn't save the session: {exc}")
+
+    def _on_close(self) -> None:
+        self.cancel_event.set()
+        self._save_session()
+        self.destroy()
+
+    def _restore_last_session(self) -> None:
+        snap = state.load_session()
+        if not snap:
+            return
+        win = snap.get("window") or {}
+        if win.get("geometry"):
+            try:
+                self.geometry(win["geometry"])
+            except tk.TclError:
+                pass
+        if win.get("sash"):
+            self.after(300, lambda: self.panes.sashpos(0, int(win["sash"])))
+        self._load_snapshot(snap, "last session")
+
+    def _load_snapshot(self, snap: dict, label: str) -> None:
+        if self._busy():
+            messagebox.showinfo(version.APP_NAME, "Wait for the current search to "
+                                "finish (or cancel it) before opening a save.")
+            return
+        results = snap.get("results")
+        self._apply_settings((results or {}).get("query") or snap.get("settings") or {})
+        if not results:
+            return
+        try:
+            scores, hits, plans = state.restore_results(results)
+        except (TypeError, ValueError, KeyError) as exc:
+            self._status(f"Couldn't restore the saved results ({exc}); search again.")
+            return
+
+        self.tree.delete(*self.tree.get_children())
+        self.results.clear()
+        self.hits.clear()
+        self.planning.clear()
+        self._nb_cache.clear()
+        self.plans = plans
+        self.result_mode = results.get("mode", MODE_DIRECT)
+        self.result_max_bridges = int(results.get("max_bridges", 0))
+        self.result_purpose = results.get("purpose", purposes.NONE_KEY)
+        if self.result_purpose not in purposes.PURPOSES:
+            self.result_purpose = purposes.NONE_KEY
+        self.hidden = tuple(results.get("hidden", (0, 0)))  # type: ignore[assignment]
+        self.query = results.get("query")
+        self.searched_at = results.get("searched_at")
+        sort = results.get("sort") or ["score", True]
+        self._sort_state = (sort[0] if sort[0] in COLUMNS else "score", bool(sort[1]))
+        self._apply_columns(self.result_mode, self.result_purpose)
+        for s in scores:
+            iid = str(s.id64)
+            self.results[iid] = s
+            self.hits[iid] = hits.get(iid, {"id64": s.id64, "name": s.name})
+            self.tree.insert("", "end", iid=iid, values=self._row_values(s))
+        self._resort()
+        self._update_summary()
+
+        selected = results.get("selected")
+        if selected and self.tree.exists(selected):
+            self.tree.selection_set(selected)
+            self.tree.see(selected)
+        else:
+            self._show_detail(None)
+        when = (f" from {state.age_text(self.searched_at)}" if self.searched_at else "")
+        self._status(f"Reopened your {label}{when}. Claims may have changed since, so "
+                     "search again before you commit to a system.")
+
+    def _save_snapshot(self) -> None:
+        if not self.results or not self.query:
+            self._status("Nothing to save yet; run a search first.")
+            return
+        q = self.query
+        purpose = purposes.PURPOSES.get(q.get("purpose", ""))
+        s = self._selected()
+        default = " · ".join(filter(None, [
+            s.name if s else None,
+            "Bridge" if q.get("mode") == MODE_BRIDGE else "Direct",
+            f"{q.get('reference')} {q.get('radius')} LY",
+            purpose.name if purpose else None]))
+        name = simpledialog.askstring("Save", "Name this save:", initialvalue=default,
+                                      parent=self)
+        if not name:
+            return
+        try:
+            state.add_save(name.strip(), self._snapshot())
+        except OSError as exc:
+            messagebox.showerror("Save failed", str(exc))
+            return
+        self._status(f"Saved “{name.strip()}”. Open it any time from Saved.")
+
+    def _fill_saves_menu(self) -> None:
+        m = self.saves_menu
+        m.delete(0, "end")
+        saves = state.list_saves()
+        if not saves:
+            m.add_command(label="No saves yet. Use Save to keep a search.",
+                          state="disabled")
+            return
+        delete = tk.Menu(m, tearoff=False, background=theme.SURFACE_2,
+                         foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                         activeforeground="#ffd9b3", borderwidth=0)
+        for path, name, saved_at in saves:
+            label = f"{name}   ({state.age_text(saved_at)})"
+            m.add_command(label=label, command=lambda p=path, n=name: self._open_save(p, n))
+            delete.add_command(label=label,
+                               command=lambda p=path, n=name: self._delete_save(p, n))
+        m.add_separator()
+        m.add_cascade(label="Delete", menu=delete)
+
+    def _open_save(self, path: str, name: str) -> None:
+        snap = state.load_save(path)
+        if snap is None:
+            messagebox.showerror("Open failed", f"“{name}” couldn't be read.")
+            return
+        self._load_snapshot(snap, f"save “{name}”")
+
+    def _delete_save(self, path: str, name: str) -> None:
+        if messagebox.askyesno("Delete save", f"Delete “{name}”?", parent=self):
+            state.delete_save(path)
+            self._status(f"Deleted “{name}”.")
+
+    # -------------------------------------------------------------- updates --
+    def _check_for_update(self) -> None:
+        """Runs in a thread at start-up. Any failure just means no prompt."""
+        try:
+            release = updater.check()
+        except Exception:
+            return
+        if release:
+            self.msg_queue.put(("update", release))
+
+    def _show_update(self, release: updater.Release) -> None:
+        self.release = release
+        self.update_btn.configure(text=f"UPDATE TO v{release.version}")
+        self.update_btn.pack(side="right", anchor="s", padx=(0, 14), pady=(0, 2))
+
+    def _offer_update(self) -> None:
+        r = self.release
+        if not r:
+            return
+        notes = r.notes or "No release notes."
+        if len(notes) > 900:
+            notes = notes[:900].rstrip() + "…"
+        if not updater.can_self_update():
+            if messagebox.askyesno(
+                    "Update available",
+                    f"Version {r.version} is out (you have {version.VERSION}).\n\n"
+                    f"{notes}\n\nThis copy can't update itself. Open the download "
+                    "page?", parent=self):
+                webbrowser.open(r.page)
+            return
+        if self._busy():
+            messagebox.showinfo("Update", "Wait for the current search to finish, "
+                                "then try again.", parent=self)
+            return
+        if not messagebox.askyesno(
+                "Update available",
+                f"Version {r.version} is out (you have {version.VERSION}).\n\n{notes}"
+                "\n\nDownload it and restart now? Your current results are kept.",
+                parent=self):
+            return
+        self.update_btn.state(["disabled"])
+        self._status("Downloading update…")
+
+        def work() -> None:
+            try:
+                path = updater.install(r, progress=lambda d, t: self.msg_queue.put(
+                    ("update_progress", d, t)))
+            except Exception as exc:
+                self.msg_queue.put(("update_failed", str(exc)))
+                return
+            self.msg_queue.put(("update_ready", path))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_update(self, path: str) -> None:
+        self._save_session()
+        try:
+            updater.relaunch(path)
+        except OSError as exc:
+            messagebox.showinfo("Update installed", "The update is installed but the "
+                                f"app couldn't restart itself ({exc}). Start it again "
+                                "by hand.", parent=self)
+        self.destroy()
+
+
+def main() -> None:
+    if "--version" in sys.argv:
+        print(f"{version.APP_NAME} {version.VERSION}")
+        return
+    app = App()
+    if "--smoke-test" in sys.argv:
+        # CI: prove the bundle starts (Tk, theme, icon, imports), then quit.
+        app.after(2500, app.destroy)
+    app.mainloop()
+
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()
