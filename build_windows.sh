@@ -51,8 +51,9 @@ cd "$HERE"
 rm -rf build/windows "dist/$ASSET"
 wine "$PY_EXE" -m PyInstaller --noconfirm --clean --onefile --windowed \
     --name "$APP_NAME" --icon assets/edcs.ico --add-data "assets:assets" \
-    --workpath build/windows --specpath build/windows app.py
+    --workpath build/windows app.py
 wineserver -w
+rm -f "$APP_NAME.spec"
 mv "dist/$APP_NAME.exe" "dist/$ASSET"
 
 echo

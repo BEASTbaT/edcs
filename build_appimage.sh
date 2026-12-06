@@ -31,7 +31,7 @@ mkdir -p "$BUILD" dist
 
 echo ">> Bundling with PyInstaller"
 "$BUILD/venv/bin/python" -m PyInstaller --noconfirm --clean --onedir --windowed \
-    --name "$APP_NAME" --add-data "assets:assets" \
+    --name "$APP_NAME" --add-data "$HERE/assets:assets" \
     --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD" \
     app.py
 

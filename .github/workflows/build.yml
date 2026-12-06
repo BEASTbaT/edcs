@@ -29,8 +29,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: pip install requests
@@ -40,8 +40,8 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: pip install pyinstaller requests
@@ -61,7 +61,7 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "EDCS did not exit within 60 s" }
           if ($p.ExitCode -ne 0) { throw "EDCS exited with code $($p.ExitCode)" }
           "smoke test passed"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: EDCS-windows
           path: dist/EDCS-windows-x64.exe
@@ -73,8 +73,8 @@ jobs:
     # oldest Ubuntu GitHub still offers rather than ubuntu-latest.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install Tk and a virtual display
@@ -89,7 +89,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: timeout 60 xvfb-run -a ./dist/EDCS-linux-x86_64.AppImage --smoke-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: EDCS-linux
           path: dist/EDCS-linux-x86_64.AppImage
