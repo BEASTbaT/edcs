@@ -88,10 +88,10 @@ class SystemScore:
     median_arrival_ls: float = 0.0
     breakdown: list[tuple[str, float]] = field(default_factory=list)
     detailed: bool = False         # True once scored from a full dump
-    # Bridge mode (see bridging.apply_bridge_cost): score = base * factor.
-    base_score: float = 0.0        # meta score before any bridge cost
+    # Bridge mode (see bridging.apply_route): the score stays the system's
+    # own value; base_score keeps it while score may be None (no route).
+    base_score: float = 0.0
     bridges: int | None = None     # planned count, or the minimum if estimated
-    bridge_factor: float = 1.0
     bridge_estimate: bool = False  # True until a route has been planned
     # System purpose (purposes.py): when one is chosen, score/base_score
     # hold the purpose fit (0-100) and meta_score keeps the general meta.

@@ -312,11 +312,11 @@ def claim_problem(record: dict) -> str:
     if record.get("is_colonised"):
         return "it has been colonised"
     if (record.get("population") or 0) > 0:
-        return "it is populated now"
+        return "it is populated"
     if record.get("controlling_minor_faction") or record.get("minor_faction_presences"):
-        return "a faction is present now"
+        return "a faction is present"
     if any(s.get("type") not in FLEET_CARRIER_TYPES for s in record.get("stations") or []):
-        return "a station has appeared"
+        return "it has a station"
     if record.get("needs_permit"):
         return "it needs a permit"
     return ""
@@ -333,3 +333,31 @@ def overlay_live(hit: dict, record: dict | None) -> dict:
         else:
             merged.pop(key, None)  # flags are only present when set
     return merged
+
+
+# --------------------------------------------------------------- targeted --
+def find_system(name: str) -> dict:
+    """Search hit (with bodies, x/y/z, nearest-populated distance) for one
+    system by name. The exact-name filter is case-sensitive, so fall back to
+    Spansh's fuzzy name search and accept a match that differs only in case.
+    Raises SpanshError naming close matches when nothing fits."""
+    def search(value) -> list[dict]:
+        _throttled_wait()
+        resp = _session.post(f"{BASE_URL}/systems/search", timeout=30, json={
+            "filters": {"name": {"value": value}}, "size": 10})
+        if resp.status_code != 200:
+            raise SpanshError(f"Spansh lookup failed (HTTP {resp.status_code}): "
+                              f"{resp.text[:200]}")
+        return resp.json().get("results", [])
+
+    hits = search([name])
+    if hits:
+        return hits[0]
+    close = search(name)
+    for hit in close:
+        if hit["name"].lower() == name.lower():
+            return hit
+    if close:
+        names = ", ".join(h["name"] for h in close[:5])
+        raise SpanshError(f"No system called “{name}” on Spansh. Did you mean: {names}?")
+    raise SpanshError(f"No system called “{name}” on Spansh.")

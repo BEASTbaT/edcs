@@ -58,44 +58,23 @@ def min_bridges(nearest_populated_ly: float) -> int:
     return max(0, math.ceil(nearest_populated_ly / HOP_LY - _EPS) - 1)
 
 
-# Each bridge discounts the target's score: a bridge is a fixed chunk of
-# hauling (an outpost primary port, 29+ Cutter loads) plus another 4-week
-# build before the real claim, and the target can be raced meanwhile. A
-# poor bridge (no scoop, far companion star) costs more effort than a good
-# one, so the discount per bridge runs from MIN (bridge score 10) to MAX
-# (bridge score 0). Multiplicative, so the order among targets needing the
-# same number of bridges is kept and only the gap to fewer bridges shrinks.
-BRIDGE_COST_MIN = 0.12
-BRIDGE_COST_MAX = 0.20
+def apply_route(s: "scoring.SystemScore", plan: "BridgePlan | None") -> None:
+    """Record a route's bridge count on ``s``. Bridges don't lower the score:
+    the score is the system's own value and the bridge count sits beside it.
 
-
-def bridge_factor(bridges: int, avg_bridge_score: float = BRIDGE_SCORE_MAX) -> float:
-    quality = min(max(avg_bridge_score / BRIDGE_SCORE_MAX, 0.0), 1.0)
-    per_bridge = BRIDGE_COST_MIN + (BRIDGE_COST_MAX - BRIDGE_COST_MIN) * (1.0 - quality)
-    return (1.0 - per_bridge) ** max(bridges, 0)
-
-
-def apply_bridge_cost(s: "scoring.SystemScore", plan: "BridgePlan | None") -> None:
-    """Set ``s.score`` from ``s.base_score`` for bridge mode.
-
-    No plan yet: optimistic upper bound (fewest possible bridges, perfect
-    quality), flagged as an estimate. No route found: score is None.
+    No plan yet: the straight-line minimum, flagged as an estimate. No route
+    within the bridge limit: score is None, so it sinks to the bottom.
     """
+    s.score = s.base_score
     if plan is None:
-        s.bridges = min_bridges(s.nearest_populated)
-        s.bridge_factor = bridge_factor(s.bridges)
-        s.bridge_estimate = True
+        s.bridges, s.bridge_estimate = min_bridges(s.nearest_populated), True
     elif plan.status == "ok":
-        s.bridges = plan.count
-        s.bridge_factor = bridge_factor(plan.count, plan.avg_bridge_score)
-        s.bridge_estimate = False
+        s.bridges, s.bridge_estimate = plan.count, False
     elif plan.status == "direct":
-        s.bridges, s.bridge_factor, s.bridge_estimate = 0, 1.0, False
+        s.bridges, s.bridge_estimate = 0, False
     else:
-        s.bridges, s.bridge_factor, s.bridge_estimate = None, 0.0, False
+        s.bridges, s.bridge_estimate = None, False
         s.score = None
-        return
-    s.score = round(s.base_score * s.bridge_factor, 1)
 
 
 def _distance(a: dict, b: dict) -> float:

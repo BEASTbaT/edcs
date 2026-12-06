@@ -50,13 +50,23 @@ reach. EDCS:
 - works out an actual chain of claimable systems for each one,
 - prefers bridge systems that are cheap to build in: a scoopable star, and
   companion stars close by so the port isn't stranded far from arrival,
-- ranks a target lower for each bridge it needs, and lower again for poor
-  bridges,
+- shows how many bridges each target needs next to its score, without
+  marking it down for them,
 - warns you when someone else is already claiming near your target, and when
   a hop sits right on the 15 LY limit and is worth checking in-game.
 
 The best routes are planned as soon as the search finishes. Click any other
 row and its route gets planned too.
+
+### Targeted search
+Already have a system in mind? Switch to **Targeted**, type its name and
+EDCS looks up just that system, whatever state it's in. You get its score,
+the full breakdown and a live check of its claim status. If it's more than
+15 LY from inhabited space, a bridge route is planned to it straight away.
+
+Any system in your results can be looked at this way too: select it and
+press **Targeted search**. **Back to results** returns you to the list you
+came from.
 
 ### Build for a purpose
 Choose a **System purpose** to rank systems by how well they suit a
@@ -85,11 +95,17 @@ so the results line up with what you'll see when you plan the build there.
 - **One-click links** to the system on Spansh, Raven Colonial, Inara and EDSM,
   and to Spansh's own bridge plotter as a second opinion.
 - **A full score breakdown** showing exactly why a system ranked where it did.
+- **Plan bridge** plans or re-plans a route to the selected system with
+  whatever Max bridges is set to, handy when a route came back empty.
+- **A colour key** under the results: orange for the top three, yellow when
+  someone else is claiming nearby, grey for claimed or unreachable systems.
 
 ### Fresh claim status
 Spansh's search can run about an hour behind its live data. Once a search
 finishes, EDCS re-checks the top 30 results live, plus every bridge in the
-planned routes. Anything claimed in the meantime is greyed out and labelled
+planned routes. To check any other system, select it (Ctrl or Shift-click
+for several) and press **Refresh live**, or F5. That fetches the latest
+data, re-scores the system and re-checks its route. Anything claimed in the meantime is greyed out and labelled
 with the reason. If a bridge was just taken, the route is re-planned around
 it. The detail panel tells you whether a system was re-checked and when
 Spansh last heard about it.
