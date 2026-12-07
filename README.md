@@ -68,6 +68,26 @@ Any system in your results can be looked at this way too: select it and
 press **Targeted search**. **Back to results** returns you to the list you
 came from.
 
+### Must-haves
+Know what you want in your system? Open **Must have** and tick it, for
+example an Earth-like world, a landable world with an atmosphere, metallic
+rings or a second star close to arrival. EDCS then only looks at systems that
+have everything you ticked, and the detail panel shows which bodies they are.
+It works with direct claims and bridge targets alike.
+
+| Group | You can ask for |
+|---|---|
+| Worlds | Earth-like, water or ammonia world |
+| Landable worlds | Any atmosphere, oxygen or water air, its own rings, volcanism, black lava (silicate vapour geysers) |
+| Rings | Metallic or icy rings |
+| Stars | Neutron star, black hole, white dwarf or Wolf-Rayet; a second star within 500 Ls of arrival |
+
+### Notable sights
+Rare and striking things are pointed out in the **Notable** column, such as
+oxygen- or water-atmosphere landables, ringed landables, black lava worlds,
+large landable worlds, gas giants with life and close second stars. They
+don't change the score; they're there to tell you what makes a system special.
+
 ### Build for a purpose
 Choose a **System purpose** to rank systems by how well they suit a
 particular kind of colony, not just general value:
@@ -128,7 +148,7 @@ Without a purpose, systems are ranked on general colonisation value:
 | What counts | Why |
 |---|---|
 | Lots of bodies | Every body is somewhere to build |
-| Landable bodies | Surface slots on top of orbital ones |
+| Room on the ground | Estimated surface slots: bigger landable worlds, and ones with an atmosphere, volcanism or terraforming potential, have more (Raven Colonial's estimate) |
 | Rings, pristine metallic best | Extra slots and strong mining economies |
 | Earth-like, water and ammonia worlds, terraformables | High value and tourism links |
 | Biological and geological signals | Exobiology and research links |

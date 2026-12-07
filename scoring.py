@@ -1,8 +1,10 @@
 """Scoring for colonization candidates, based on the current colonization meta.
 
 What makes a system worth claiming (Trailblazers-era meta):
-  * Building slots — every body adds orbital slots, landable bodies add
-    surface slots too, so raw body count is king.
+  * Building slots — every body adds orbital slots, so raw body count is
+    king. Landable bodies add surface slots too, counted with Raven
+    Colonial's estimate: bigger bodies and ones with an atmosphere,
+    volcanism or terraforming potential get more.
   * Rings — each ringed body adds extra orbital slots and enables extraction
     economies; pristine metallic > metal-rich > icy > rocky reserves.
   * High-value worlds — ELWs, terraformables, water/ammonia worlds boost
@@ -21,6 +23,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from urllib.parse import quote
+
+import economy
+import features
 
 # Main-sequence KGBFOAM stars are scoopable. Spansh subtypes look like
 # "M (Red dwarf) Star" / "K (Yellow-Orange giant) Star"; matching the
@@ -57,7 +62,7 @@ ANOMALY_POINTS = {
 TERRAFORMABLE_POINTS = 10.0
 
 POINTS_PER_BODY = 2.0
-POINTS_PER_LANDABLE = 1.5
+POINTS_PER_SURFACE_SLOT = 1.0  # per estimated surface slot (economy.ground_slots)
 POINTS_PER_BIO_SIGNAL = 1.5
 POINTS_PER_GEO_SIGNAL = 0.5
 SCOOPABLE_STAR_POINTS = 5.0
@@ -76,6 +81,7 @@ class SystemScore:
     score: float | None = 0.0      # None: bridge mode, no route found
     body_count: int = 0
     landable_count: int = 0
+    surface_slots: int = 0         # Raven Colonial's estimate, full record only
     ringed_bodies: int = 0
     ring_summary: str = ""
     high_value_worlds: list[str] = field(default_factory=list)
@@ -102,6 +108,10 @@ class SystemScore:
     # and when Spansh last saw it.
     claimed: str = ""
     live_checked_at: str = ""      # Spansh updated_at of the live record
+    # Rare or striking sights (features.notable) and, when the search had
+    # must-have picks, which bodies match each one: (label, [body names]).
+    notable: list = field(default_factory=list)
+    picks_found: list = field(default_factory=list)
 
     @property
     def spansh_url(self) -> str:
@@ -204,9 +214,16 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
             elif "Geological" in key:
                 result.geo_signals += count
 
-    result.landable_count and _add(
-        result, f"{result.landable_count} landable bodies (surface slots)",
-        result.landable_count * POINTS_PER_LANDABLE)
+    if dump is not None:
+        model = economy.build_model(dump)
+        result.surface_slots = sum(max(economy.ground_slots(b), 0)
+                                   for b in model.real_bodies)
+        result.notable = features.notable(result.name, bodies)
+    if result.surface_slots:
+        s = "s" if result.landable_count != 1 else ""
+        _add(result, f"~{result.surface_slots} surface slots on "
+                     f"{result.landable_count} landable bod{'ies' if s else 'y'}",
+             result.surface_slots * POINTS_PER_SURFACE_SLOT)
     result.bio_signals and _add(
         result, f"{result.bio_signals} biological signals",
         result.bio_signals * POINTS_PER_BIO_SIGNAL)

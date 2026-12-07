@@ -16,6 +16,7 @@ import time
 # Seconds per unit of work, used until a phase has been timed on this machine.
 DEFAULT_RATES = {
     "lookup": 1.5,       # one system looked up by name
+    "picks": 1.0,        # per body-search request for must-have picks
     "search": 0.03,      # per candidate found (a 100-hit page takes ~1.4 s)
     "names": 1.5,        # per batch of up to 100 names
     "dumps": 0.2,        # per full system record, 4 at a time
@@ -26,6 +27,7 @@ DEFAULT_RATES = {
 
 PHASE_LABELS = {
     "lookup": "Looking up the system",
+    "picks": "Finding systems with your must-haves",
     "search": "Searching Spansh",
     "names": "Looking up claim systems",
     "dumps": "Fetching full system data",

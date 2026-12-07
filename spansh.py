@@ -1,8 +1,10 @@
 """Thin client for the Spansh API (https://spansh.co.uk).
 
-Two endpoints are used:
+Main endpoints:
   * POST /api/systems/search  -- coarse search for claimable candidate systems
+  * POST /api/bodies/search   -- systems that have a must-have body (features.py)
   * GET  /api/dump/<id64>     -- full system record (rings, signals, landable, ...)
+  * GET  /api/system/<id64>   -- near-live record, for claim re-checks
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import time
 
 import requests
 
+import features
 import version
 
 BASE_URL = "https://spansh.co.uk/api"
@@ -47,10 +50,6 @@ class SpanshError(Exception):
 # Player fleet carriers roam freely and don't affect claimability.
 FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
 
-# Star subtypes that count as "anomalous" for the interesting-systems toggle.
-ANOMALOUS_STAR_MARKERS = ("Neutron", "Black Hole", "White Dwarf", "Wolf-Rayet")
-
-
 def is_truly_unclaimed(hit: dict) -> bool:
     """Population 0 alone misses systems that host megaships, installations
     or a controlling faction (e.g. 21 Eridani). Reject those, plus anything
@@ -64,23 +63,141 @@ def is_truly_unclaimed(hit: dict) -> bool:
     return all(s.get("type") in FLEET_CARRIER_TYPES for s in hit.get("stations") or [])
 
 
-def has_elw(hit: dict) -> bool:
-    """True if the search hit's body list contains an Earth-like world."""
-    return any(
-        (b.get("subtype") or "") == "Earth-like world"
-        for b in hit.get("bodies") or []
-    )
+# Body search: Spansh serves up to 500 bodies per page. A pick matching more
+# bodies than BODY_SCAN_CAP within the radius is cut to the nearest ones.
+BODY_PAGE = 500
+BODY_SCAN_CAP = 5000
+NAME_CHUNK = 200   # system names per filtered request
 
 
-def anomalous_stars(hit: dict) -> list[str]:
-    """Subtypes of any neutron star / black hole / white dwarf / Wolf-Rayet
-    stars in a search hit (its bodies list carries subtypes)."""
-    return [
-        b.get("subtype") or ""
-        for b in hit.get("bodies") or []
-        if b.get("type") == "Star"
-        and any(m in (b.get("subtype") or "") for m in ANOMALOUS_STAR_MARKERS)
-    ]
+class PickResult:
+    """Systems that have every must-have pick, from Spansh's body search."""
+
+    def __init__(self) -> None:
+        # system name -> pick key -> matching body names
+        self.systems: dict[str, dict[str, list[str]]] = {}
+        self.capped: list[str] = []   # picks cut to the nearest BODY_SCAN_CAP bodies
+
+    def found(self, system: str, picks: list[str]) -> list[tuple[str, list[str]]]:
+        got = self.systems.get(system) or {}
+        return [(features.PICKS[k].label,
+                 [features.short_name(b, system) for b in got.get(k, [])])
+                for k in picks if k in features.PICKS]
+
+
+def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
+    _throttled_wait()
+    payload = {
+        "filters": {**filters, "distance": {"min": "0", "max": str(radius)}},
+        "sort": [{"distance": {"direction": "asc"}}],
+        "size": BODY_PAGE,
+        "page": page,
+        "reference_system": reference,
+    }
+    resp = _session.post(f"{BASE_URL}/bodies/search", json=payload, timeout=60)
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh body search failed (HTTP {resp.status_code}): "
+                          f"{resp.text[:200]}")
+    data = resp.json()
+    if "error" in data:
+        raise SpanshError(f"Spansh body search error: {data['error']}")
+    return data
+
+
+def _pages(count: int) -> int:
+    return -(-min(count, BODY_SCAN_CAP) // BODY_PAGE)
+
+
+def systems_with(picks: list[str], reference: str, radius: float,
+                 cancel_event: threading.Event | None = None,
+                 progress=None) -> PickResult:
+    """Systems within ``radius`` of ``reference`` that have a body matching
+    every pick. The rarest pick is paged through first; each other pick is
+    then searched only among the systems found so far (Spansh's body search
+    takes a list of system names), unless paging through it whole is
+    cheaper. ``progress(done, total)`` counts requests."""
+    result = PickResult()
+    keys = [k for k in dict.fromkeys(picks) if k in features.PICKS]
+    if not keys:
+        return result
+
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    done = 0
+    expected = len(keys)
+
+    def tick() -> None:
+        nonlocal done
+        done += 1
+        if progress:
+            progress(done, max(expected, done))
+
+    def collect(data: dict, into: dict[str, list[str]]) -> None:
+        for body in data.get("results", []):
+            into.setdefault(body["system_name"], []).append(body.get("name", "?"))
+
+    # One page of each pick: the counts tell which is rarest.
+    first: dict[str, dict] = {}
+    for key in keys:
+        if cancelled():
+            return result
+        first[key] = _body_page(features.PICKS[key].filters, reference, radius, 0)
+        tick()
+    order = sorted(keys, key=lambda k: first[k].get("count", 0))
+
+    lead = order[0]
+    count = first[lead].get("count", 0)
+    expected += _pages(count) - 1
+    found: dict[str, list[str]] = {}
+    collect(first[lead], found)
+    for page in range(1, _pages(count)):
+        if cancelled():
+            return result
+        data = _body_page(features.PICKS[lead].filters, reference, radius, page)
+        collect(data, found)
+        tick()
+        if not data.get("results"):
+            break
+    if count > BODY_SCAN_CAP:
+        result.capped.append(lead)
+    systems = {name: {lead: bodies} for name, bodies in found.items()}
+
+    for key in order[1:]:
+        if cancelled() or not systems:
+            break
+        pick = features.PICKS[key]
+        count = first[key].get("count", 0)
+        chunks = -(-len(systems) // NAME_CHUNK)
+        matched: dict[str, list[str]] = {}
+        if count <= BODY_SCAN_CAP and _pages(count) - 1 <= chunks:
+            expected += _pages(count) - 1
+            collect(first[key], matched)
+            for page in range(1, _pages(count)):
+                if cancelled():
+                    return result
+                collect(_body_page(pick.filters, reference, radius, page), matched)
+                tick()
+        else:
+            expected += chunks
+            names = sorted(systems)
+            for i in range(0, len(names), NAME_CHUNK):
+                if cancelled():
+                    return result
+                filters = {**pick.filters, "system_name": {"value": names[i:i + NAME_CHUNK]}}
+                page = 0
+                while True:
+                    data = _body_page(filters, reference, radius, page)
+                    collect(data, matched)
+                    tick()
+                    if (page + 1) * BODY_PAGE >= data.get("count", 0) or not data.get("results"):
+                        break
+                    page += 1
+                    expected += 1
+        systems = {name: {**got, key: matched[name]}
+                   for name, got in systems.items() if name in matched}
+    result.systems = systems
+    return result
 
 
 def search_candidates(
@@ -89,11 +206,10 @@ def search_candidates(
     min_bodies: int,
     max_bodies: int,
     max_results: int,
-    require_anomalous: bool = False,
-    require_elw: bool = False,
     cancel_event: threading.Event | None = None,
     progress=None,
     populated_ly: tuple[float, float] = (0.0, CLAIM_RANGE_LY),
+    names: list[str] | None = None,
 ) -> list[dict]:
     """Return raw search hits for claimable systems near ``reference_system``.
 
@@ -106,11 +222,78 @@ def search_candidates(
     A candidate is: population 0, not colonised, not being colonised, no
     permit required, within CLAIM_RANGE_LY of an inhabited system, and free
     of stations (fleet carriers excepted) and faction presence. With
-    ``require_anomalous`` only systems containing a neutron star, black hole,
-    white dwarf or Wolf-Rayet star are kept.
+    ``names`` (systems that have the must-have picks, see systems_with) only
+    those systems are considered.
     Sorted by body count descending so the richest systems come first.
     """
-    payload = {
+    if names is not None:
+        return _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
+                             max_results, cancel_event, progress, populated_ly, names)
+    payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
+                                 max_bodies, populated_ly)
+    results: list[dict] = []
+    scanned = 0
+    max_scan = max(max_results * 20, 2000)  # pagination safety cap
+    while len(results) < max_results and scanned < max_scan:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        page_hits, count = _search_page(payload)
+        scanned += len(page_hits)
+        results += [h for h in page_hits if _keep(h, populated_ly)]
+        if progress:
+            progress(min(len(results), max_results), min(count, max_results))
+        if not page_hits or scanned >= count:
+            break
+        payload["page"] += 1
+
+    return results[:max_results]
+
+
+def _keep(hit: dict, populated_ly: tuple[float, float]) -> bool:
+    if not is_truly_unclaimed(hit):
+        return False
+    return not (populated_ly[0] > 0
+                and (hit.get("nearest_populated_distance") or 0) <= populated_ly[0])
+
+
+def _search_page(payload: dict) -> tuple[list[dict], int]:
+    _throttled_wait()
+    resp = _session.post(f"{BASE_URL}/systems/search", json=payload, timeout=30)
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh search failed (HTTP {resp.status_code}): {resp.text[:200]}")
+    data = resp.json()
+    if "error" in data:
+        raise SpanshError(f"Spansh search error: {data['error']}")
+    return data.get("results", []), data.get("count", 0)
+
+
+def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
+                  max_results, cancel_event, progress, populated_ly,
+                  names: list[str]) -> list[dict]:
+    """search_candidates restricted to ``names``, a chunk at a time."""
+    names = sorted(set(names))
+    results: list[dict] = []
+    for i in range(0, len(names), NAME_CHUNK):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
+                                     max_bodies, populated_ly)
+        payload["filters"]["name"] = {"value": names[i:i + NAME_CHUNK]}
+        while True:
+            page_hits, count = _search_page(payload)
+            results += [h for h in page_hits if _keep(h, populated_ly)]
+            if not page_hits or (payload["page"] + 1) * payload["size"] >= count:
+                break
+            payload["page"] += 1
+        if progress:
+            progress(min(i + NAME_CHUNK, len(names)), len(names))
+    results.sort(key=lambda h: -(h.get("body_count") or 0))
+    return results[:max_results]
+
+
+def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies: int,
+                       max_bodies: int, populated_ly: tuple[float, float]) -> dict:
+    return {
         "filters": {
             # NB: no is_colonised/is_being_colonised here — see
             # is_truly_unclaimed for why they must be checked client-side.
@@ -130,40 +313,6 @@ def search_candidates(
         "page": 0,
         "reference_system": reference_system,
     }
-
-    results: list[dict] = []
-    scanned = 0
-    max_scan = max(max_results * 20, 2000)  # pagination safety cap
-    while len(results) < max_results and scanned < max_scan:
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        _throttled_wait()
-        resp = _session.post(f"{BASE_URL}/systems/search", json=payload, timeout=30)
-        if resp.status_code != 200:
-            raise SpanshError(f"Spansh search failed (HTTP {resp.status_code}): {resp.text[:200]}")
-        data = resp.json()
-        if "error" in data:
-            raise SpanshError(f"Spansh search error: {data['error']}")
-        page_hits = data.get("results", [])
-        scanned += len(page_hits)
-        for hit in page_hits:
-            if not is_truly_unclaimed(hit):
-                continue
-            if populated_ly[0] > 0 and (hit.get("nearest_populated_distance") or 0) <= populated_ly[0]:
-                continue
-            if require_anomalous and not anomalous_stars(hit):
-                continue
-            if require_elw and not has_elw(hit):
-                continue
-            results.append(hit)
-        if progress:
-            progress(min(len(results), max_results),
-                     min(data.get("count", 0), max_results))
-        if not page_hits or scanned >= data.get("count", 0):
-            break
-        payload["page"] += 1
-
-    return results[:max_results]
 
 
 def neighbours(system: str, radius_ly: float = CLAIM_RANGE_LY, size: int = 100) -> list[dict]:

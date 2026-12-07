@@ -4,8 +4,9 @@
 Finds claimable systems near a reference system via the Spansh API and ranks
 them by colonization-meta value (building slots, rings, high-value worlds,
 signals, layout). Bridge mode instead finds systems beyond the 15 LY claim
-range, plans the chain of bridge outposts needed to reach them, and discounts
-their score per bridge. Run with:  python3 app.py
+range and plans the chain of bridge outposts needed to reach them. Must-have
+picks (features.py) limit a search to systems with particular bodies.
+Run with:  python3 app.py
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import bridging
 import eta
+import features
 import purposes
 import scoring
 import spansh
@@ -59,6 +61,7 @@ COLUMNS = {
     "rings": ("RINGS", 190, "w"),
     "hv": ("HIGH-VALUE WORLDS", 160, "w"),
     "anomaly": ("ANOMALIES", 120, "w"),
+    "notable": ("NOTABLE", 230, "w"),
     "bio": ("BIO", 45, "e"),
     "star": ("MAIN STAR", 140, "w"),
     "median_ls": ("MEDIAN LS", 85, "e"),
@@ -251,15 +254,31 @@ class App(tk.Tk):
         self.hide_unfit_var = tk.BooleanVar(value=True)
         self.hide_unfit_check = ttk.Checkbutton(inner, text="Hide systems that don't fit",
                                                 variable=self.hide_unfit_var)
-        self.hide_unfit_check.pack(side="left", padx=(0, 14))
-        self.anomalous_var = tk.BooleanVar(value=False)
-        anom = ttk.Checkbutton(inner, text="Anomalous stars only",
-                               variable=self.anomalous_var)
-        anom.pack(side="left", padx=(0, 10))
-        self.elw_var = tk.BooleanVar(value=False)
-        elw = ttk.Checkbutton(inner, text="Earth-like world only", variable=self.elw_var)
-        elw.pack(side="left")
-        self._list_fields.append((box, [anom, elw]))
+        self.hide_unfit_check.pack(side="left")
+
+        # Must-have picks: only systems with every ticked body are searched.
+        box = self._field(row2, "MUST HAVE")
+        self.pick_vars = {key: tk.BooleanVar(value=False) for key in features.PICKS}
+        self.picks_btn = ttk.Menubutton(box, text="Anything", width=30,
+                                        style="Small.TMenubutton")
+        menu = tk.Menu(self.picks_btn, tearoff=False, background=theme.SURFACE_2,
+                       foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                       activeforeground="#ffd9b3", selectcolor=theme.ACCENT,
+                       disabledforeground=theme.FAINT, borderwidth=0)
+        group = None
+        for key, pick in features.PICKS.items():
+            if pick.group != group:
+                if group is not None:
+                    menu.add_separator()
+                menu.add_command(label=pick.group.upper(), state="disabled")
+                group = pick.group
+            menu.add_checkbutton(label=pick.label, variable=self.pick_vars[key],
+                                 command=self._on_picks_change)
+        menu.add_separator()
+        menu.add_command(label="Clear all", command=self._clear_picks)
+        self.picks_btn["menu"] = menu
+        self.picks_btn.pack(pady=(1, 0))
+        self._list_fields.append((box, [self.picks_btn]))
 
         self.purpose_blurb_var = tk.StringVar()
         blurb = ttk.Label(row2, textvariable=self.purpose_blurb_var, style="CardMuted.TLabel",
@@ -489,6 +508,25 @@ class App(tk.Tk):
         if self.mode_var.get() == MODE_TARGET:
             self.hide_unfit_check.state(["disabled"])  # one system is always shown
 
+    def _picks(self) -> list[str]:
+        return [k for k, var in self.pick_vars.items() if var.get()]
+
+    def _on_picks_change(self) -> None:
+        picks = self._picks()
+        if not picks:
+            text = "Anything"
+        elif len(picks) <= 2:
+            text = " + ".join(features.SHORT[k] for k in picks)
+            text = text[0].upper() + text[1:]
+        else:
+            text = f"{len(picks)} things ({features.SHORT[picks[0]]}, …)"
+        self.picks_btn.configure(text=text)
+
+    def _clear_picks(self) -> None:
+        for var in self.pick_vars.values():
+            var.set(False)
+        self._on_picks_change()
+
     def _apply_columns(self, mode: str, purpose: str) -> None:
         hidden = set()
         if mode == MODE_DIRECT:
@@ -534,9 +572,10 @@ class App(tk.Tk):
         self._reset_results(mode, max_bridges, purpose)
         self._start_worker(self._search_worker,
                            ref, radius, min_bodies, max_bodies, max_results,
-                           self.anomalous_var.get(), self.elw_var.get(),
-                           mode, max_bridges, purpose, self.hide_unfit_var.get(),
-                           plan=self._search_plan(mode, max_results, purpose, max_bridges))
+                           self._picks(), mode, max_bridges, purpose,
+                           self.hide_unfit_var.get(),
+                           plan=self._search_plan(mode, max_results, purpose, max_bridges,
+                                                  self._picks()))
 
     def _reset_results(self, mode: str, max_bridges: int, purpose: str) -> None:
         self.tree.delete(*self.tree.get_children())
@@ -627,46 +666,65 @@ class App(tk.Tk):
         return [spansh.overlay_live(h, live.get(h["id64"])) for h in found] if live else found
 
     def _search_plan(self, mode: str, max_results: int, purpose: str,
-                     max_bridges: int) -> list[tuple[str, float]]:
+                     max_bridges: int, picks: list[str]) -> list[tuple[str, float]]:
         limit = PURPOSE_DETAIL_LIMIT if purpose != purposes.NONE_KEY else DETAIL_FETCH_LIMIT
-        plan = [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
-                ("recheck", RECHECK_LIMIT)]
+        plan = [("picks", 2 * len(picks))] if picks else []
+        plan += [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
+                 ("recheck", RECHECK_LIMIT)]
         if mode == MODE_BRIDGE:
             plan += [("routes", ROUTE_PLAN_TARGET),
                      ("bridgecheck", ROUTE_PLAN_TARGET * (max_bridges + 1) / 2)]
         return plan
 
     def _search_worker(self, ref: str, radius: float, min_bodies: int,
-                       max_bodies: int, max_results: int, only_anomalous: bool,
-                       only_elw: bool, mode: str, max_bridges: int,
+                       max_bodies: int, max_results: int, picks: list[str],
+                       mode: str, max_bridges: int,
                        purpose: str, hide_unfit: bool) -> None:
         q = self.msg_queue
         bridge = mode == MODE_BRIDGE
         use_purpose = purpose != purposes.NONE_KEY
+        progress = lambda done, total: q.put(("progress", done, max(total, 1)))  # noqa: E731
         try:
-            wanted = [w for w, on in (("anomalous", only_anomalous),
-                                      ("ELW", only_elw)) if on]
             noun = (f"bridge targets (up to {max_bridges} bridges)" if bridge
                     else "claimable systems")
-            what = " ".join(wanted + [noun])
+            names = picked = None
+            if picks:
+                q.put(("phase", "picks", 2 * len(picks)))
+                wanted = " + ".join(features.SHORT[k] for k in picks)
+                q.put(("status", f"Finding systems with: {wanted}"))
+                picked = spansh.systems_with(picks, ref, radius,
+                                             cancel_event=self.cancel_event,
+                                             progress=progress)
+                names = list(picked.systems)
+                if self.cancel_event.is_set():
+                    q.put(("done", "Search cancelled."))
+                    return
+                if not names:
+                    q.put(("done", f"No system within {radius:g} LY has all of: "
+                                   f"{wanted}. Widen the radius or untick a must-have."))
+                    return
+                q.put(("status", f"{len(names)} systems have {wanted}. Checking which "
+                                 f"are {noun}"))
+            else:
+                q.put(("status", f"Searching Spansh for {noun} near {ref}"))
             q.put(("phase", "search", max_results))
-            q.put(("status", f"Searching Spansh for {what} near {ref}"))
             hop = spansh.CLAIM_RANGE_LY
             hits = spansh.search_candidates(
                 ref, radius, min_bodies, max_bodies, max_results,
-                require_anomalous=only_anomalous,
-                require_elw=only_elw,
                 cancel_event=self.cancel_event,
-                progress=lambda done, total: q.put(("progress", done, max(total, 1))),
+                progress=progress,
                 populated_ly=(hop, hop * (max_bridges + 1)) if bridge else (0.0, hop),
+                names=names,
             )
             if self.cancel_event.is_set():
                 q.put(("done", "Search cancelled."))
                 return
             if not hits:
                 more = " or raise max bridges" if bridge else ""
-                q.put(("done", "No systems matched. Widen the radius, lower min "
-                               f"bodies, relax the toggles{more}."))
+                extra = (f" {len(names)} systems have your must-haves, but none of them "
+                         f"are {noun}." if names else "")
+                q.put(("done", f"No systems matched.{extra} Widen the radius, lower min "
+                               f"bodies, untick a must-have{more}."))
                 return
 
             q.put(("phase", "names", 1))
@@ -697,6 +755,10 @@ class App(tk.Tk):
                 score = scoring.score_system(hit, dump)
                 score.nearest_populated_name = pop_names.get(
                     hit.get("nearest_populated_id64"), "")
+                if picks:
+                    score.picks_found = (
+                        features.found_in(picks, score.name, dump.get("bodies", []))
+                        if dump else picked.found(score.name, picks))
                 if use_purpose:
                     fit = purposes.evaluate(purpose, dump) if dump else None
                     score.purpose = fit
@@ -714,6 +776,9 @@ class App(tk.Tk):
             q.put(("hidden", unfit if hide_unfit else 0, unchecked if hide_unfit else 0))
 
             summary = f"{len(hits)} candidates, {len(dumps)} fully scored"
+            if picked and picked.capped:
+                summary = (f"{summary} (a must-have is very common here, so only the "
+                           f"nearest {spansh.BODY_SCAN_CAP:,} matching bodies were used)")
             if use_purpose:
                 fits = len(dumps) - unfit
                 summary += f", {fits} fit the purpose"
@@ -880,6 +945,9 @@ class App(tk.Tk):
         """Score one system from its search hit and full record."""
         score = scoring.score_system(hit, dump)
         score.nearest_populated_name = pop_name
+        picks = (self.query or {}).get("picks") or []
+        if picks and dump and self.result_mode != MODE_TARGET:
+            score.picks_found = features.found_in(picks, score.name, dump.get("bodies", []))
         if purpose != purposes.NONE_KEY:
             fit = purposes.evaluate(purpose, dump) if dump else None
             score.purpose = fit
@@ -1134,6 +1202,7 @@ class App(tk.Tk):
             "rings": s.ring_summary if s.detailed else "?",
             "hv": hv or ("—" if s.detailed else "?"),
             "anomaly": ", ".join(sorted(set(s.anomalies))) or "—",
+            "notable": features.notable_text(s.notable) if s.detailed else "?",
             "bio": s.bio_signals if s.detailed else "?",
             "star": s.main_star or "?",
             "median_ls": f"{s.median_arrival_ls:,.0f}" if s.detailed else "?",
@@ -1400,6 +1469,22 @@ class App(tk.Tk):
                           edge_warn=on_edge(s.nearest_populated)),
             ])
 
+        if s.picks_found:
+            self._write("YOUR MUST-HAVES\n", "section")
+            for label, bodies in s.picks_found:
+                self._write("✓ " if bodies else "? ", "good" if bodies else "faint")
+                self._write(f"{label}", "bold")
+                self._write(f"  {', '.join(bodies) if bodies else 'not in the latest data'}\n",
+                            "muted")
+        if s.notable:
+            self._write("NOTABLE SIGHTS\n", "section")
+            for label, bodies in s.notable:
+                self._write(f"{label}", "bold")
+                self._write(f"  {', '.join(bodies)}\n", "muted")
+        elif not s.detailed:
+            self._write("NOTABLE SIGHTS\n", "section")
+            self._write("Needs the full system record; use Refresh live.\n", "faint")
+
         self._write(f"GENERAL META BREAKDOWN  ·  {s.meta_score:.1f}\n" if purpose_on
                     else "SCORE BREAKDOWN\n", "section")
         grouped: "OrderedDict[str, list[float]]" = OrderedDict()
@@ -1650,8 +1735,7 @@ class App(tk.Tk):
             "max_bridges": self.max_bridges_var.get(),
             "purpose": self._purpose_keys[self.purpose_var.get()],
             "hide_unfit": self.hide_unfit_var.get(),
-            "anomalous": self.anomalous_var.get(),
-            "elw": self.elw_var.get(),
+            "picks": self._picks(),
         }
 
     def _apply_settings(self, cfg: dict) -> None:
@@ -1664,10 +1748,15 @@ class App(tk.Tk):
                          (self.max_bridges_var, "max_bridges")):
             if key in cfg:
                 var.set(str(cfg[key]))
-        for var, key in ((self.hide_unfit_var, "hide_unfit"),
-                         (self.anomalous_var, "anomalous"), (self.elw_var, "elw")):
-            if key in cfg:
-                var.set(bool(cfg[key]))
+        if "hide_unfit" in cfg:
+            self.hide_unfit_var.set(bool(cfg["hide_unfit"]))
+        picks = cfg.get("picks")
+        if picks is None:  # saved before must-haves: the two old toggles
+            picks = [k for k, old in (("anomalous", "anomalous"), ("elw", "elw"))
+                     if cfg.get(old)]
+        for key, var in self.pick_vars.items():
+            var.set(key in picks)
+        self._on_picks_change()
         if cfg.get("mode") in (MODE_DIRECT, MODE_BRIDGE, MODE_TARGET):
             self.mode_var.set(cfg["mode"])
         if cfg.get("purpose") in names:
