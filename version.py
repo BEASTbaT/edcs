@@ -3,7 +3,7 @@ tags the release v<VERSION>, so bump it before running a release."""
 
 APP_NAME = "EDCS"
 APP_FULL_NAME = "Elite Dangerous Colonization Scout"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # Public repo that holds the source and the built releases; the updater reads
 # its latest release.
