@@ -8,7 +8,7 @@ cheap outposts that let you reach systems too far from inhabited space to
 claim directly. You don't need a login, game files or an account. The app
 reads live data from [Spansh](https://spansh.co.uk).
 
-![EDCS showing bridge targets, with a planned route to the selected system](docs/screenshot.png)
+![EDCS showing bridge targets ranked for construction supply, with a planned route to the selected system](docs/screenshot.png)
 
 ## Download
 
