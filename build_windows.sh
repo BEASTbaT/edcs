@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 # Build a standalone Windows .exe from Linux using Wine + Windows Python + PyInstaller.
 #
 # Output: dist/EDCS-windows-x64.exe (single file, no Python needed on the target PC)
@@ -49,7 +51,13 @@ wine "$PY_EXE" -m pip install --disable-pip-version-check -q --upgrade pyinstall
 echo ">> Building $ASSET"
 cd "$HERE"
 rm -rf build/windows "dist/$ASSET"
-wine "$PY_EXE" -m PyInstaller --noconfirm --clean --onefile --windowed \
+python3 make_version_info.py build/windows/version_info.txt
+# Run with the Windows Python so the licences match what gets bundled.
+wine "$PY_EXE" make_notices.py build/windows/THIRD-PARTY-LICENSES.txt
+wine "$PY_EXE" -m PyInstaller --noconfirm --clean --onefile --windowed --noupx \
+    --version-file build/windows/version_info.txt \
+    --add-data "LICENSE:." --add-data "NOTICE:." \
+    --add-data "build/windows/THIRD-PARTY-LICENSES.txt:." \
     --name "$APP_NAME" --icon assets/edcs.ico --add-data "assets:assets" \
     --workpath build/windows app.py
 wineserver -w

@@ -1,13 +1,15 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Bridge planning: reach systems beyond the 15 LY claim range.
 
 A system can only be claimed from a System Colonisation Contact within
 15 LY of it. Contacts exist in bubble systems and in player colonies whose
 primary port is complete. To reach something further out you "bridge":
 claim a system 15 LY out, build the cheapest primary port (an outpost:
-29+ Cutter loads, 4-week limit), claim the next one from its new contact,
-and repeat until the target is in range. Bridge systems are usually
-abandoned afterwards. (Colonization Mega Guide v2.3.0, "Bridging Towards
-Far-Away Claims" and "What To Consider When Selecting A Primary Port".)
+21,835 t of cargo, one fleet-carrier load, 4-week limit), claim the next
+one from its new contact, and repeat until the target is in range. Bridge
+systems are usually abandoned afterwards. (CMDR Dubior's Advanced
+Colonization Guide, "Optimizing Bridging".)
 
 The planner works backwards from the target. For a chain of k bridges
 B1..Bk, B1 must be within 15 LY of populated space and each Bj within
@@ -36,7 +38,7 @@ import scoring
 import spansh
 
 HOP_LY = spansh.CLAIM_RANGE_LY
-OUTPOST_CUTTER_LOADS = 29  # Mega Guide minimum for an outpost primary port
+OUTPOST_TONNES = 21835     # an outpost primary port's cargo (Dubior's guide)
 BEAM = 3                   # candidates tried per step before backtracking
 MAX_QUERIES = 40           # Spansh neighbour searches per route, at most
 _EPS = 1e-6
@@ -126,12 +128,14 @@ class BridgePlan:
 def score_bridge(hit: dict) -> BridgeStep:
     """How cheap and painless a system is to bridge through (0-10).
 
-    * Scoopable main star (4): fuel for the hauling runs to the outpost.
-    * Compact star layout (4): the primary port's slot is fixed and could
+    * Compact star layout (7): the primary port's slot is fixed and could
       be at a secondary star; a far companion means long supercruise or a
       carrier-only build. Single-star systems get full marks.
-    * Bodies (up to 2): a bridge with something to it may be worth keeping
+    * Bodies (up to 3): a bridge with something to it may be worth keeping
       and building on later.
+
+    The main star is noted but not scored: an outpost is one fleet-carrier
+    load, so a fuel scoop doesn't matter.
     """
     bodies = hit.get("bodies") or []
     stars = [b for b in bodies if b.get("type") == "Star"]
@@ -149,23 +153,20 @@ def score_bridge(hit: dict) -> BridgeStep:
     if main is not None:
         step.main_star = main.get("subtype") or "?"
         step.scoopable = scoring.is_scoopable(step.main_star)
-    if step.scoopable:
-        step.score += 4.0
-        step.notes.append(f"scoopable {step.main_star}")
-    else:
-        step.notes.append(f"no fuel scoop ({step.main_star or 'star unknown'})")
+    if step.main_star:
+        step.notes.append(step.main_star)
 
     others = [s.get("distance_to_arrival") or 0.0 for s in stars if s is not main]
     step.far_star_ls = max(others, default=0.0)
     if not others:
-        step.score += 4.0
+        step.score += 7.0
         step.notes.append("single star: port near arrival")
     else:
-        step.score += 4.0 * 2000.0 / (2000.0 + step.far_star_ls)
+        step.score += 7.0 * 2000.0 / (2000.0 + step.far_star_ls)
         step.notes.append(f"companion star at {step.far_star_ls:,.0f} ls "
                           "(port may be out there)")
 
-    step.score += min(step.body_count, 20) / 10.0
+    step.score += min(step.body_count, 20) * 0.15
     step.score = round(min(step.score, BRIDGE_SCORE_MAX), 1)
     return step
 
@@ -286,6 +287,6 @@ def plan_route(
     if resolve_names and plan.anchor_id64:
         plan.anchor_name = resolve_names([plan.anchor_id64]).get(plan.anchor_id64, "")
     plan.message = (f"{plan.count} bridge outpost{'s' if plan.count != 1 else ''}: "
-                    f"at least {plan.count * OUTPOST_CUTTER_LOADS} Cutter loads, "
-                    "built one after another (4-week limit each).")
+                    f"{plan.count * OUTPOST_TONNES:,} t of cargo, one fleet-carrier "
+                    "load each, built one after another (4-week limit each).")
     return plan

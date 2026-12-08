@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Self-update from the public GitHub releases repo.
 
 check() asks GitHub for the latest release and compares its tag with VERSION.
@@ -78,6 +80,16 @@ def can_self_update() -> bool:
     return installed_file() is not None and asset_name() is not None
 
 
+FOOTER_MARKER = "<!-- edcs:footer -->"
+
+
+def release_notes(body: str) -> str:
+    """The "what's new" part of a release body. Releases end with links to
+    the code signing and privacy policies after FOOTER_MARKER, which the
+    update prompt doesn't need."""
+    return body.split(FOOTER_MARKER, 1)[0].strip()
+
+
 def check() -> Release | None:
     """The latest release if it is newer than this build, else None.
     Raises on network trouble; callers treat that as 'no update'."""
@@ -93,7 +105,7 @@ def check() -> Release | None:
         return None
     return Release(
         version=tag.lstrip("vV"),
-        notes=(data.get("body") or "").strip(),
+        notes=release_notes(data.get("body") or ""),
         page=data.get("html_url") or version.RELEASES_PAGE,
         assets={a["name"]: a["browser_download_url"] for a in data.get("assets", [])},
     )

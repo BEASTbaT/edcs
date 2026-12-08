@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 import sys
 from PIL import Image, ImageDraw
 out = sys.argv[1]

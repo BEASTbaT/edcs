@@ -22,6 +22,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read        # SignPath reads the build job and its unsigned artifact
 
 jobs:
   # Cheap and first: a forgotten version bump shouldn't cost two builds.
@@ -43,18 +44,28 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "releasing v$version"
 
+  # The Windows exe is signed once the SignPath repository variables exist
+  # (see .signpath/README.md); until then releases go out unsigned.
   build:
     needs: version
     uses: ./.github/workflows/build.yml
+    with:
+      sign: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+    secrets: inherit
 
   publish:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
+      # By name: a signed build also leaves the unsigned exe as an artifact.
       - uses: actions/download-artifact@v8
         with:
+          name: EDCS-windows
           path: staged
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: EDCS-linux
+          path: staged
       - name: Checksums
         working-directory: staged
         run: |
@@ -68,6 +79,13 @@ jobs:
         run: |
           set -euo pipefail
           notes="${NOTES:-EDCS $VERSION}"
+          repo="https://github.com/$GITHUB_REPOSITORY"
+          # The app's update prompt shows only what comes before the marker.
+          notes="$notes
+
+          <!-- edcs:footer -->
+          ---
+          [Code signing policy]($repo#code-signing-policy) · [Privacy policy]($repo#privacy-policy) · [License]($repo#license)"
           gh release create "v$VERSION" staged/* -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "EDCS $VERSION" --notes "$notes"
           echo "published https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION"

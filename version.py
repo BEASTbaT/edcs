@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """App identity and version. The release workflow reads VERSION from here and
 tags the release v<VERSION>, so bump it before running a release."""
 

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+  SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
+
+  SignPath artifact configuration for the Windows exe. Paste this into the
+  project's default artifact configuration in SignPath. The release workflow
+  uploads EDCS-windows-x64.exe on its own (not zipped), so the root element
+  is the exe itself, and passes the release version as the "version"
+  parameter. SignPath refuses to sign unless the exe's details (written by
+  make_version_info.py) match these values.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <pe-file product-name="EDCS" product-version="${version}" file-version="${version}"
+           original-filename="EDCS-windows-x64.exe">
+    <authenticode-sign />
+  </pe-file>
+</artifact-configuration>

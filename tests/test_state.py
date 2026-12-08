@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Offline tests for session snapshots and the updater's version logic.
 
 Run from the project root:  python3 -m unittest discover tests
@@ -84,6 +86,11 @@ class SnapshotTest(unittest.TestCase):
         state.delete_save(path)
         self.assertEqual(len(state.list_saves()), 1)
 
+    def test_prefs_default_and_round_trip(self):
+        self.assertEqual(state.load_prefs(), {"check_updates": True})
+        state.save_prefs({"check_updates": False, "junk": 1})
+        self.assertEqual(state.load_prefs(), {"check_updates": False})
+
     def test_age_text(self):
         self.assertEqual(state.age_text(1000, now=1030), "just now")
         self.assertEqual(state.age_text(0, now=7200), "2 hours ago")
@@ -96,6 +103,12 @@ class VersionTest(unittest.TestCase):
         self.assertTrue(updater.is_newer("1.10.0", "1.9.3"))
         self.assertFalse(updater.is_newer("v1.0.0", "1.0.0"))
         self.assertFalse(updater.is_newer("0.9", "1.0.0"))
+
+    def test_release_notes_drop_the_policy_footer(self):
+        body = ("Faster searches.\n\n<!-- edcs:footer -->\n---\n"
+                "[Code signing policy](https://example.org)")
+        self.assertEqual(updater.release_notes(body), "Faster searches.")
+        self.assertEqual(updater.release_notes("  Just notes \n"), "Just notes")
 
     def test_source_run_cannot_self_update(self):
         self.assertFalse(getattr(sys, "frozen", False))

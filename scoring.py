@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Scoring for colonization candidates, based on the current colonization meta.
 
 What makes a system worth claiming (Trailblazers-era meta):
@@ -6,11 +8,13 @@ What makes a system worth claiming (Trailblazers-era meta):
     Colonial's estimate: bigger bodies and ones with an atmosphere,
     volcanism or terraforming potential get more.
   * Rings — each ringed body adds extra orbital slots and enables extraction
-    economies; pristine metallic > metal-rich > icy > rocky reserves.
+    economies; metallic > metal-rich > icy > rocky. Reserve level isn't
+    scored: almost every uncolonised system is pristine.
   * High-value worlds — ELWs, terraformables, water/ammonia worlds boost
     system appeal and tourism economies.
   * Bio/geo signals — exobiology money and research/tourism economy links.
-  * Scoopable main star (KGBFOAM) — hauling QoL during the build-out.
+  * The main star is recorded but not scored: builds are hauled by fleet
+    carrier, and a fuel scoop costs cargo space.
   * Compact layout — bodies close to arrival mean far less supercruise time
     for the hundreds of hauling runs a colony needs.
 
@@ -37,14 +41,7 @@ _SCOOPABLE_RE = re.compile(r"^[OBAFGKM] \(")
 def is_scoopable(subtype: str) -> bool:
     return bool(_SCOOPABLE_RE.match(subtype or ""))
 
-RING_TYPE_POINTS = {"Metallic": 10.0, "Metal Rich": 7.0, "Icy": 5.0, "Rocky": 2.0}
-RESERVE_MULT = {
-    "Pristine": 2.0,
-    "Major": 1.5,
-    "Common": 1.0,
-    "Low": 0.7,
-    "Depleted": 0.4,
-}
+RING_TYPE_POINTS = {"Metallic": 20.0, "Metal Rich": 14.0, "Icy": 10.0, "Rocky": 4.0}
 
 HIGH_VALUE_POINTS = {
     "Earth-like world": 25.0,
@@ -65,7 +62,6 @@ POINTS_PER_BODY = 2.0
 POINTS_PER_SURFACE_SLOT = 1.0  # per estimated surface slot (economy.ground_slots)
 POINTS_PER_BIO_SIGNAL = 1.5
 POINTS_PER_GEO_SIGNAL = 0.5
-SCOOPABLE_STAR_POINTS = 5.0
 # Compactness: full marks if most bodies sit within ~5,000 ls of arrival.
 COMPACT_POINTS = 10.0
 COMPACT_REF_LS = 5000.0
@@ -159,15 +155,13 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
     _add(result, f"{result.body_count} bodies (building slots)",
          result.body_count * POINTS_PER_BODY)
 
-    # Main star / fuel scooping
+    # Main star (shown, not scored)
     main = next((s for s in stars if s.get("mainStar") or s.get("is_main_star")), None)
     if main is None and stars:
         main = min(stars, key=lambda s: s.get("distanceToArrival") or s.get("distance_to_arrival") or 0)
     if main:
         result.main_star = main.get("subType") or main.get("subtype") or "?"
         result.scoopable = is_scoopable(result.main_star)
-        if result.scoopable:
-            _add(result, f"Scoopable main star ({result.main_star})", SCOOPABLE_STAR_POINTS)
 
     for star in stars:
         subtype = star.get("subType") or star.get("subtype") or ""
@@ -199,13 +193,11 @@ def score_system(search_hit: dict, dump: dict | None) -> SystemScore:
         rings = b.get("rings") or []
         if rings:
             result.ringed_bodies += 1
-            reserve = b.get("reserveLevel") or "Common"
-            mult = RESERVE_MULT.get(reserve, 1.0)
             for ring in rings:
                 rtype = ring.get("type", "Rocky")
-                pts = RING_TYPE_POINTS.get(rtype, 2.0) * mult
-                _add(result, f"{reserve} {rtype} ring ({b.get('name', '?')})", pts)
-                ring_bits.append(f"{reserve} {rtype}")
+                _add(result, f"{rtype} ring ({b.get('name', '?')})",
+                     RING_TYPE_POINTS.get(rtype, 4.0))
+                ring_bits.append(rtype)
 
         for sig in (b.get("signals") or {}).get("signals", {}).items() if isinstance(b.get("signals"), dict) else []:
             key, count = sig

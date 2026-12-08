@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 # Build a Linux AppImage with PyInstaller + appimagetool.
 #
 # Output: dist/EDCS-linux-x86_64.AppImage (single file; chmod +x and run).
@@ -29,9 +31,14 @@ mkdir -p "$BUILD" dist
 "$BUILD/venv/bin/python" -m pip install --disable-pip-version-check -q --upgrade pip
 "$BUILD/venv/bin/python" -m pip install --disable-pip-version-check -q pyinstaller requests
 
+echo ">> Collecting licences"
+"$BUILD/venv/bin/python" make_notices.py "$BUILD/THIRD-PARTY-LICENSES.txt"
+
 echo ">> Bundling with PyInstaller"
 "$BUILD/venv/bin/python" -m PyInstaller --noconfirm --clean --onedir --windowed \
     --name "$APP_NAME" --add-data "$HERE/assets:assets" \
+    --add-data "$HERE/LICENSE:." --add-data "$HERE/NOTICE:." \
+    --add-data "$BUILD/THIRD-PARTY-LICENSES.txt:." \
     --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD" \
     app.py
 

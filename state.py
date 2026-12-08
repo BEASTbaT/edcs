@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Saving and restoring what the app was showing.
 
 A snapshot holds the search settings, the results (with any planned bridge
@@ -97,6 +99,23 @@ def _read_json(path: str) -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and data.get("format") == FORMAT else None
+
+
+# ------------------------------------------------------------- preferences --
+PREF_DEFAULTS = {"check_updates": True}
+
+
+def prefs_path() -> str:
+    return os.path.join(config_dir(), "prefs.json")
+
+
+def load_prefs() -> dict:
+    data = _read_json(prefs_path()) or {}
+    return {k: type(v)(data.get(k, v)) for k, v in PREF_DEFAULTS.items()}
+
+
+def save_prefs(prefs: dict) -> None:
+    _write_json(prefs_path(), stamp({k: prefs[k] for k in PREF_DEFAULTS if k in prefs}))
 
 
 def stamp(snapshot: dict) -> dict:

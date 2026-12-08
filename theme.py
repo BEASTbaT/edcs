@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Dark HUD-style theme for the ttk widgets: near-black panels, one orange
 accent, and colour reserved for meaning (good / warn / bad / info)."""
 

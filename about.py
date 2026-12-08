@@ -1,0 +1,138 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
+"""The About window: version, licence, privacy, and the update-check switch.
+
+The GPL asks an interactive program to show its copyright, that there is no
+warranty, and where the licence is; the licence texts of everything bundled
+into a build are viewable here offline. SignPath's signing rules ask that
+automatic network use is described and can be turned off, which is what the
+start-up update check switch is for.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tkinter as tk
+import webbrowser
+from tkinter import ttk
+from typing import Callable
+
+import theme
+import version
+
+REPO_URL = f"https://github.com/{version.RELEASES_REPO}"
+POLICY_URL = f"{REPO_URL}#code-signing-policy"
+PRIVACY_URL = f"{REPO_URL}#privacy-policy"
+
+PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in "
+           "your last session when you reopen it, and (if the option below is on) "
+           "asks GitHub at start-up whether a newer version exists. It sends no "
+           "personal data or game files, and has no analytics or tracking.")
+
+
+def bundled(name: str) -> str:
+    """Path of a file shipped with the app (inside a build, or the source tree)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+def _read(name: str) -> str | None:
+    try:
+        with open(bundled(name), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def licence_text() -> str:
+    parts = [_read("NOTICE"), _read("LICENSE")]
+    text = "\n\n".join(p.strip() for p in parts if p)
+    return text or f"See {REPO_URL}/blob/main/LICENSE"
+
+
+def third_party_text() -> str:
+    text = _read("THIRD-PARTY-LICENSES.txt")
+    if text:
+        return text
+    try:   # running from source: build the list from what's installed
+        import make_notices
+        return make_notices.render()
+    except Exception as exc:
+        return f"Couldn't list third-party licences ({exc})."
+
+
+def show_text(parent: tk.Misc, title: str, text: str) -> None:
+    """A read-only, scrollable text window."""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.configure(bg=theme.BG)
+    win.geometry("760x560")
+    frame = ttk.Frame(win, padding=8)
+    frame.pack(fill="both", expand=True)
+    box = tk.Text(frame, wrap="word", bg=theme.SURFACE, fg=theme.TEXT,
+                  insertbackground=theme.TEXT, relief="flat", padx=10, pady=8,
+                  highlightthickness=0)
+    bar = ttk.Scrollbar(frame, command=box.yview)
+    box.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    box.pack(side="left", fill="both", expand=True)
+    box.insert("1.0", text)
+    box.configure(state="disabled")
+    win.bind("<Escape>", lambda _e: win.destroy())
+
+
+class AboutDialog(tk.Toplevel):
+    def __init__(self, parent: tk.Misc, check_updates: bool,
+                 on_check_updates: Callable[[bool], None],
+                 on_check_now: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self.title(f"About {version.APP_NAME}")
+        self.configure(bg=theme.BG)
+        self.resizable(False, False)
+        self.transient(parent)
+        card = ttk.Frame(self, style="Card.TFrame", padding=(20, 16, 20, 16))
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+
+        def label(text: str, style: str = "Card.TLabel", pad: int = 0) -> None:
+            ttk.Label(card, text=text, style=style, wraplength=460,
+                      justify="left").pack(anchor="w", pady=(pad, 0))
+
+        ttk.Label(card, text=f"{version.APP_NAME} {version.VERSION}",
+                  style="Card.TLabel", font=("TkDefaultFont", 14, "bold"),
+                  foreground=theme.ACCENT).pack(anchor="w")
+        label(version.APP_FULL_NAME, "CardMuted.TLabel")
+        label("Copyright (C) 2026 BEASTbaT", pad=10)
+        label("EDCS is free software: you can redistribute it and/or modify it under "
+              "the GNU General Public License, version 3 or (at your option) any later "
+              "version. It comes with ABSOLUTELY NO WARRANTY.", "CardMuted.TLabel", 4)
+        label("PRIVACY", "Section.TLabel", 12)
+        label(PRIVACY, "CardMuted.TLabel", 2)
+
+        self.check_var = tk.BooleanVar(value=check_updates)
+        row = ttk.Frame(card, style="Card.TFrame")
+        row.pack(anchor="w", fill="x", pady=(10, 0))
+        ttk.Checkbutton(row, text="Check for updates when EDCS starts",
+                        variable=self.check_var,
+                        command=lambda: on_check_updates(self.check_var.get())
+                        ).pack(side="left")
+        ttk.Button(row, text="Check now", style="Small.TButton",
+                   command=on_check_now).pack(side="left", padx=(12, 0))
+
+        links = ttk.Frame(card, style="Card.TFrame")
+        links.pack(anchor="w", pady=(14, 0))
+        for text, action in (
+                ("Source code", lambda: webbrowser.open(REPO_URL)),
+                ("Licence", lambda: show_text(self, "EDCS licence", licence_text())),
+                ("Third-party licences",
+                 lambda: show_text(self, "Third-party licences", third_party_text())),
+                ("Code signing policy", lambda: webbrowser.open(POLICY_URL)),
+                ("Privacy policy", lambda: webbrowser.open(PRIVACY_URL))):
+            ttk.Button(links, text=text, style="Small.TButton",
+                       command=action).pack(side="left", padx=(0, 6))
+
+        label("Elite Dangerous is a trademark of Frontier Developments plc. EDCS is a "
+              "fan-made tool and isn't affiliated with or endorsed by Frontier "
+              "Developments.", "CardMuted.TLabel", 14)
+        ttk.Button(card, text="Close", command=self.destroy).pack(anchor="e", pady=(14, 0))
+        self.bind("<Escape>", lambda _e: self.destroy())

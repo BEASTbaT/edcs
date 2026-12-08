@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Canvas strip that draws a claim route: populated start -> bridges -> target.
 
 Edges carry the hop distance; hops on the claim limit are drawn amber and

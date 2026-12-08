@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Offline tests for the time-left estimate and the live claim re-check.
 
 Run from the project root:  python3 -m unittest discover tests

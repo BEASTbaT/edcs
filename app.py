@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """EDCS (Elite Dangerous Colonization Scout) — GUI.
 
 Finds claimable systems near a reference system via the Spansh API and ranks
@@ -23,9 +25,13 @@ import webbrowser
 from collections import OrderedDict
 from tkinter import messagebox, simpledialog, ttk
 
+import requests
+
+import about
 import bridging
 import eta
 import features
+import neterrors
 import purposes
 import scoring
 import spansh
@@ -137,7 +143,9 @@ class App(tk.Tk):
         self.after(100, self._poll_queue)
         self.after(150, self._restore_last_session)
         updater.cleanup_previous()
-        threading.Thread(target=self._check_for_update, daemon=True).start()
+        self.prefs = state.load_prefs()
+        if self.prefs["check_updates"]:
+            threading.Thread(target=self._check_for_update, daemon=True).start()
 
     @staticmethod
     def _select_all(event) -> str:
@@ -173,6 +181,9 @@ class App(tk.Tk):
             ttk.Radiobutton(seg, text=text, value=value, variable=self.mode_var,
                             style="Segment.TRadiobutton",
                             command=self._on_mode_change).pack(side="left")
+        ttk.Button(hdr, text="About", style="Small.TButton",
+                   command=self._show_about).pack(side="right", anchor="s",
+                                                  padx=(0, 14), pady=(0, 2))
         # Shown only when a newer release exists.
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
@@ -802,7 +813,7 @@ class App(tk.Tk):
         except spansh.SpanshError as exc:
             q.put(("error", str(exc)))
         except Exception as exc:  # network failures, bad system name, ...
-            q.put(("error", f"{type(exc).__name__}: {exc}"))
+            q.put(("error", neterrors.message(exc)))
 
 
     def _live_check(self, scores: list[scoring.SystemScore]) -> tuple[set[int], str]:
@@ -918,7 +929,7 @@ class App(tk.Tk):
             q.put(("idle", "Route planning cancelled."))
         except Exception as exc:
             q.put(("route_cancelled", iid))
-            q.put(("idle", f"Route planning failed: {type(exc).__name__}: {exc}"))
+            q.put(("idle", f"Route planning failed: {neterrors.short(exc)}"))
 
     def _recheck_worker(self, scores: list[scoring.SystemScore],
                         plans: dict[str, bridging.BridgePlan],
@@ -937,7 +948,7 @@ class App(tk.Tk):
         except bridging.RouteCancelled:
             q.put(("idle", "Re-check cancelled."))
         except Exception as exc:
-            q.put(("idle", f"Couldn't re-check claims ({type(exc).__name__}: {exc}); "
+            q.put(("idle", f"Couldn't re-check claims ({neterrors.short(exc)}); "
                            "search again before you commit."))
 
     def _score_one(self, hit: dict, dump: dict | None, purpose: str,
@@ -1003,7 +1014,7 @@ class App(tk.Tk):
         except spansh.SpanshError as exc:
             q.put(("error", str(exc)))
         except Exception as exc:
-            q.put(("error", f"{type(exc).__name__}: {exc}"))
+            q.put(("error", neterrors.message(exc)))
 
     def _refresh_worker(self, targets: list[tuple[str, dict, str]], purpose: str,
                         plans: dict[str, bridging.BridgePlan], max_bridges: int) -> None:
@@ -1047,7 +1058,7 @@ class App(tk.Tk):
         except bridging.RouteCancelled:
             q.put(("idle", "Refresh cancelled."))
         except Exception as exc:
-            q.put(("idle", f"Refresh failed: {type(exc).__name__}: {exc}"))
+            q.put(("idle", f"Refresh failed: {neterrors.short(exc)}"))
 
     # ------------------------------------------------------------ queue/UI --
     def _poll_queue(self) -> None:
@@ -1099,6 +1110,8 @@ class App(tk.Tk):
                         self._on_select()
                 elif kind == "update":
                     self._show_update(msg[1])
+                elif kind == "notice":
+                    messagebox.showinfo(msg[1], msg[2], parent=self)
                 elif kind == "update_progress":
                     _, done, total = msg
                     self.progress["maximum"] = max(total, 1)
@@ -1532,8 +1545,10 @@ class App(tk.Tk):
             self._write(f"{label}\n")
         for note in fit.notes:
             self._write(note + "\n", "muted")
-        self._write("Slot counts are Raven Colonial's estimate; the primary port's "
-                    "slot is unknown until claimed.\n", "faint")
+        self._write("Economy figures assume a settlement on every "
+                    f"estimated ground slot, plus {purposes.ORBITAL_GUESS} orbital "
+                    "installations where a setup uses them. Real slot counts and the "
+                    "primary port's slot are only known once claimed.\n", "faint")
 
     def _bridge_detail(self, s: scoring.SystemScore, plan: bridging.BridgePlan | None) -> None:
         iid = str(s.id64)
@@ -1947,14 +1962,35 @@ class App(tk.Tk):
             self._status(f"Deleted “{name}”.")
 
     # -------------------------------------------------------------- updates --
-    def _check_for_update(self) -> None:
-        """Runs in a thread at start-up. Any failure just means no prompt."""
+    def _check_for_update(self, manual: bool = False) -> None:
+        """Runs in a thread, at start-up unless turned off in About. A failed
+        automatic check just means no prompt; a manual one says what happened."""
         try:
             release = updater.check()
-        except Exception:
+        except Exception as exc:
+            if manual:
+                self.msg_queue.put(("notice", "Update check failed",
+                                    neterrors.message(exc, "GitHub")))
             return
         if release:
             self.msg_queue.put(("update", release))
+        elif manual:
+            self.msg_queue.put(("notice", "No update",
+                                f"You have the latest version ({version.VERSION})."))
+
+    def _show_about(self) -> None:
+        def set_check(on: bool) -> None:
+            self.prefs["check_updates"] = on
+            try:
+                state.save_prefs(self.prefs)
+            except OSError:
+                pass
+
+        def check_now() -> None:
+            threading.Thread(target=self._check_for_update, args=(True,),
+                             daemon=True).start()
+
+        about.AboutDialog(self, self.prefs["check_updates"], set_check, check_now)
 
     def _show_update(self, release: updater.Release) -> None:
         self.release = release
@@ -1994,7 +2030,9 @@ class App(tk.Tk):
                 path = updater.install(r, progress=lambda d, t: self.msg_queue.put(
                     ("update_progress", d, t)))
             except Exception as exc:
-                self.msg_queue.put(("update_failed", str(exc)))
+                self.msg_queue.put(("update_failed", neterrors.message(exc, "GitHub")
+                                    if isinstance(exc, requests.RequestException)
+                                    else str(exc)))
                 return
             self.msg_queue.put(("update_ready", path))
 

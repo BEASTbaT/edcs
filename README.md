@@ -19,16 +19,21 @@ reads live data from [Spansh](https://spansh.co.uk).
 
 Each download is a single file, so there's nothing to install.
 
-- **Windows:** double-click the exe. SmartScreen may warn you the first time
-  because the app isn't code-signed. Choose **More info**, then **Run
-  anyway**.
+- **Windows:** double-click the exe. Until releases are code-signed (see the
+  [code signing policy](#code-signing-policy)), SmartScreen may warn you the
+  first time. Choose **More info**, then **Run anyway**.
 - **Linux:** make the file executable (`chmod +x EDCS-linux-x86_64.AppImage`)
   and run it. Your distro needs FUSE for AppImages, and most have it already.
 
-EDCS checks for new versions when it starts. If there is one, an **Update**
+EDCS checks for new versions when it starts (you can turn this off under
+**About**). If there is one, an **Update**
 button appears in the top corner. One click downloads it, checks it against
 the release's checksums and restarts into the new version, and your current
 results come back with you.
+
+**Removing EDCS:** delete the exe or AppImage. To remove your settings and
+saved searches too, delete `%APPDATA%\EDCS` on Windows or `~/.config/edcs` on
+Linux. EDCS changes nothing else on your system.
 
 ## What it does
 
@@ -48,8 +53,8 @@ reach. EDCS:
 
 - finds systems up to your chosen number of bridges out,
 - works out an actual chain of claimable systems for each one,
-- prefers bridge systems that are cheap to build in: a scoopable star, and
-  companion stars close by so the port isn't stranded far from arrival,
+- prefers bridge systems that are cheap to build in: companion stars close
+  by, so the port isn't stranded far from arrival,
 - shows how many bridges each target needs next to its score, without
   marking it down for them,
 - warns you when someone else is already claiming near your target, and when
@@ -94,18 +99,30 @@ particular kind of colony, not just general value:
 
 | Purpose | What it looks for |
 |---|---|
-| Construction supply | Refinery, industrial, high tech and agriculture markets, each on its own body, so you can buy every colonisation material in one place |
-| High population / high tech | An Earth-like or water world for a big Tier 3 port, plus surfaces for high-tech settlements |
-| Refinery | Plain rocky and rocky-ice worlds with room for ground ports and a Refinery Hub |
-| Agriculture | Water worlds and rocky worlds with life, avoiding worlds tidally locked to their star |
-| Extraction / mining | Metal-rich worlds, pristine rings, volcanism and healthy reserves |
+| Construction supply | Every colonisation material from as few stations as possible, matched against the setups in the Supply System Guide: a single large rocky world with life, an Earth-like world with a refinery body, a refinery body with a second ground port, and so on. Shows the best match and the other setups the system allows, since the right one depends on your plans |
+| Refinery | Big landable bodies without geological signals, with room for many Refinery Hubs. A large HMC often beats a small rocky body, and life on the body is fine |
+| High tech | Landable bodies with both biological and geological signals and lots of room, or ammonia worlds and stellar remnants. Earth-like worlds make little high tech |
+| Agriculture | Terraformable worlds and worlds with life, water worlds and Earth-like worlds, none of them icy or tidally locked |
+| Extraction | High metal content worlds with plenty of room, or ones with volcanism |
+| Mining | Metallic or icy rings (platinum and LTD hotspots where they've been mapped), with a tourism or high-tech station nearby to sell to |
+| High population | An Earth-like or water world for a big Tier 3 port |
 | Tourism | Black holes, neutron stars, white dwarfs and showpiece worlds |
 | Exobiology / science | Landable worlds rich in biological signals |
 
 Each system gets a fit score out of 100 and a clear pass or fail on what the
-purpose really needs. The detail panel shows which body would do which job.
-The economy rules follow [Raven Colonial](https://ravencolonial.com)'s model,
-so the results line up with what you'll see when you plan the build there.
+purpose really needs. The detail panel shows which body would do which job,
+and roughly how strong that economy could get with a settlement on every
+ground slot.
+
+The economy rules and setups follow CMDR Dubior's [Advanced Colonization
+Guide](https://docs.google.com/document/d/1XI4z6Q9wFjBFk0mH3bdl33nw3df18pvUYXXGtVfSXbI/)
+and [Supply System Guide](https://docs.google.com/document/d/1SL45xutvD8l5U6Flv-fEyGCLQUywXXlXhjBW99XwPJM/);
+how close supply stations should be follows CMDR Gronkulous's [Guide to Hub Building](https://docs.google.com/document/d/1ykdefd-CZkPSrXnXK97KmjHiuAFFJ-EQK1c8tzeqOGQ/).
+They match [Raven Colonial](https://ravencolonial.com) for almost every body.
+Where newer in-game research disagrees with Raven (agriculture on rocky ice
+and on icy bodies that are also tidally locked, and which binary pairs count
+as tidally locked), EDCS follows the research and the detail panel tells you
+what Raven will show and why.
 
 ### Everything you need to fly there
 - **A route diagram** from the system where you buy the claim, through each
@@ -149,11 +166,10 @@ Without a purpose, systems are ranked on general colonisation value:
 |---|---|
 | Lots of bodies | Every body is somewhere to build |
 | Room on the ground | Estimated surface slots: bigger landable worlds, and ones with an atmosphere, volcanism or terraforming potential, have more (Raven Colonial's estimate) |
-| Rings, pristine metallic best | Extra slots and strong mining economies |
+| Rings, metallic best | Extra slots and strong mining economies |
 | Earth-like, water and ammonia worlds, terraformables | High value and tourism links |
 | Biological and geological signals | Exobiology and research links |
 | Black holes, neutron stars, Wolf-Rayets, white dwarfs | Tourism draws and rare claims |
-| A scoopable main star | Free fuel across hundreds of hauling trips |
 | Bodies close to arrival | Less supercruise on every delivery |
 
 ## Good to know
@@ -167,8 +183,8 @@ Without a purpose, systems are ranked on general colonisation value:
   ones that can't be claimed. Good claims start about 150 LY out, so search
   from a frontier system.
 - **Some things are only known in-game.** That includes exact building slot
-  counts and where the primary port will go. EDCS uses Raven Colonial's slot
-  estimate until then.
+  counts, orbital slots and where the primary port will go. EDCS uses Raven
+  Colonial's ground slot estimate until then.
 - **Bridges work from the bubble.** Distances count every inhabited system,
   including places like Colonia that have no colonisation contact, so bridge
   counts are most reliable around the bubble.
@@ -188,10 +204,75 @@ makes the Windows exe from Linux using Wine. Releases are built and published
 by GitHub Actions: bump `VERSION` in `version.py`, then run the **Release**
 workflow.
 
+## Privacy policy
+
+EDCS has no accounts, analytics or tracking, and never sends personal data or
+game files. It only talks to two services:
+
+- **[Spansh](https://spansh.co.uk)**, for everything it shows: the searches
+  you run (reference system, filters, system names you look up), live checks
+  of the systems in your results, and a re-check of your last session's
+  systems when you reopen it.
+- **GitHub**, to ask at start-up whether a newer EDCS release exists, and to
+  download it if you choose to update. You can turn the start-up check off
+  under **About**. See GitHub's
+  [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+Like any website, both see your IP address and EDCS's version number. Links to
+Spansh, Inara, EDSM and Raven Colonial open in your browser only when you
+click them. Your settings, session and saved searches stay on your computer.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+Signing applies to the Windows exe, starting with the first release after
+SignPath approves the project. Only builds made by this repository's GitHub
+Actions workflows, from the source code in this repository, are signed, and
+every signed release is approved by hand.
+
+- Committers and reviewers: [BEASTbaT](https://github.com/BEASTbaT)
+- Approvers: [BEASTbaT](https://github.com/BEASTbaT)
+
+Changes from anyone else (pull requests) are reviewed before they're merged.
+See the [privacy policy](#privacy-policy) for what EDCS sends over the
+network.
+
+## License
+
+EDCS is free software under the
+[GNU General Public License v3.0 or later](LICENSE) (GPL-3.0-or-later). See
+[NOTICE](NOTICE) for the copyright line and one added term: a modified version
+must use its own name and icon rather than EDCS's.
+
+The release builds also include Python, Tcl/Tk and a few Python packages under
+their own licences. Their licence texts ship inside each build (**About >
+Third-party licences**), generated by `make_notices.py`.
+
 ## Credits
 
-System data comes from [Spansh](https://spansh.co.uk). The economy model and
-slot estimates follow [Raven Colonial](https://ravencolonial.com), and the
-colonisation rules follow the community Colonisation Mega Guide. EDCS is a
-fan-made tool and isn't affiliated with or endorsed by Frontier
+EDCS stands on the work of the colonisation community:
+
+- System data comes from [Spansh](https://spansh.co.uk).
+- Ground-slot estimates and the Raven comparisons follow
+  [Raven Colonial](https://ravencolonial.com).
+- Economy rules, purposes and supply setups follow CMDR Dubior's
+  [Advanced Colonization Guide](https://docs.google.com/document/d/1XI4z6Q9wFjBFk0mH3bdl33nw3df18pvUYXXGtVfSXbI/),
+  [Supply System Guide](https://docs.google.com/document/d/1SL45xutvD8l5U6Flv-fEyGCLQUywXXlXhjBW99XwPJM/)
+  and [ED Colonization Economic Effects](https://docs.google.com/spreadsheets/d/1Cu6we6PUmyRrmKr-XDgeWoRuxR9uV6L8-5afxoKvkO8/)
+  sheet.
+- How far apart supply stations can be follows CMDR Gronkulous's
+  [Guide to Hub Building](https://docs.google.com/document/d/1ykdefd-CZkPSrXnXK97KmjHiuAFFJ-EQK1c8tzeqOGQ/).
+
+## Special thanks
+
+- **CMDR Dubior**, for his colonisation guides and the in-game research
+  behind them, and for reviewing how EDCS rates systems and pointing it at
+  the right sources.
+- **CMDR Gronkulous**, for his Guide to Hub Building.
+
+---
+
+EDCS is a fan-made tool and isn't affiliated with or endorsed by Frontier
 Developments. Elite Dangerous is a trademark of Frontier Developments plc.

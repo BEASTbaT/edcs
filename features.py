@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """What a system has: must-have picks for searching, and notable sights.
 
 Spansh uses the same body values in its body search and in its full system

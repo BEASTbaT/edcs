@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Offline tests for the bridge planner, using a fake galaxy instead of Spansh.
 
 Run from the project root:  python3 -m unittest discover tests
@@ -99,7 +101,7 @@ class PlanRouteTest(unittest.TestCase):
         g = FakeGalaxy([
             POP,
             system("B1", 2, 14, y=-3),
-            system("Plain", 3, 28, y=-3, star="L (Brown dwarf) Star"),
+            system("Plain", 3, 28, y=-3, companion_ls=40000),
             system("Shiny", 4, 28, y=4),
             system("T", 5, 42),
         ])
@@ -115,7 +117,7 @@ class PlanRouteTest(unittest.TestCase):
     def test_prefers_better_bridge(self):
         g = FakeGalaxy([
             POP,
-            system("Brown", 2, 13, star="L (Brown dwarf) Star"),
+            system("Far", 2, 13, companion_ls=40000),
             system("Red", 3, 12, y=1),
             system("T", 4, 25),
         ])

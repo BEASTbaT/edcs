@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Seconds-left estimate for a multi-step search.
 
 A search runs in phases (search pages, full records, re-check, routes...).

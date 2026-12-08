@@ -1,3 +1,5 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Loading card shown over the results table while a search runs: a
 spinner, what's happening, how far along it is and roughly how long is
 left. Centred while the table is empty; once rows arrive it shrinks to a
