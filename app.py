@@ -679,7 +679,8 @@ class App(tk.Tk):
     def _search_plan(self, mode: str, max_results: int, purpose: str,
                      max_bridges: int, picks: list[str]) -> list[tuple[str, float]]:
         limit = PURPOSE_DETAIL_LIMIT if purpose != purposes.NONE_KEY else DETAIL_FETCH_LIMIT
-        plan = [("picks", 2 * len(picks))] if picks else []
+        plan = [("lookup", 1)]
+        plan += [("picks", 2 * len(picks))] if picks else []
         plan += [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
                  ("recheck", RECHECK_LIMIT)]
         if mode == MODE_BRIDGE:
@@ -698,6 +699,14 @@ class App(tk.Tk):
         try:
             noun = (f"bridge targets (up to {max_bridges} bridges)" if bridge
                     else "claimable systems")
+            # Spansh rejects a reference name it doesn't know, or one typed in
+            # the wrong case, with a bare HTTP 400, so resolve it first.
+            q.put(("phase", "lookup", 1))
+            q.put(("status", f"Looking up {ref}"))
+            canonical = spansh.find_system(ref)["name"]
+            if canonical != ref:
+                q.put(("reference", canonical))
+                ref = canonical
             names = picked = None
             if picks:
                 q.put(("phase", "picks", 2 * len(picks)))
@@ -1080,6 +1089,10 @@ class App(tk.Tk):
                     self.estimator.progress(done, total)
                 elif kind == "live":
                     self._set_live(msg[1], msg[2], msg[3])
+                elif kind == "reference":
+                    self.ref_var.set(msg[1])
+                    if self.query:
+                        self.query["reference"] = msg[1]
                 elif kind == "select":
                     if self.tree.exists(msg[1]):
                         self.tree.selection_set(msg[1])
