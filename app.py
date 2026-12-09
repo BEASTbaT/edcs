@@ -1002,7 +1002,7 @@ class App(tk.Tk):
                 q.put(("done", "Stopped."))
                 return
             claimed, _text = self._live_check([score])
-            status = (f"{name} is no longer claimable" if claimed
+            status = (f"{name} isn't claimable" if claimed
                       else f"{name} looked up and checked live")
             npd = hit.get("nearest_populated_distance") or 0.0
             if not claimed and bridging.min_bridges(npd) > 0:
@@ -1200,7 +1200,7 @@ class App(tk.Tk):
         else:
             score = ("" if s.detailed else "~") + f"{s.score:.1f}"
         if s.claimed:
-            bridges, route = "—", f"claimed: {s.claimed}"
+            bridges, route = "—", f"not claimable: {s.claimed}"
         elif plan is None and bridging.min_bridges(s.nearest_populated) == 0:
             bridges, route = "0", "directly claimable"
         elif plan is None:
@@ -1425,7 +1425,7 @@ class App(tk.Tk):
 
         purpose_on = self.result_purpose != purposes.NONE_KEY
         if s.claimed:
-            self._write("CLAIMED", "score")
+            self._write("NOT CLAIMABLE", "score")
             after = (" Its data is below for reference." if target
                      else " Pick another system.")
             self._write(f"   {s.claimed[0].upper() + s.claimed[1:]}, according to Spansh's "
@@ -1475,7 +1475,7 @@ class App(tk.Tk):
             self._purpose_detail(s)
 
         if s.claimed:
-            self.route_view.message(f"Claimed: {s.claimed}")
+            self.route_view.message(f"Not claimable: {s.claimed}")
         elif routes and (plan is not None or bridging.min_bridges(s.nearest_populated) > 0):
             self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'} "
                     f"({s.nearest_populated:.1f} LY; claim range "

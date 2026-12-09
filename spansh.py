@@ -17,6 +17,7 @@ import time
 
 import requests
 
+import beacons
 import features
 import version
 
@@ -52,6 +53,30 @@ class SpanshError(Exception):
 # Player fleet carriers roam freely and don't affect claimability.
 FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
 
+# Frontier keeps some empty systems out of colonisation: Guardian and Thargoid
+# site systems, prison-megaship systems and a few landmarks such as Jackson's
+# Lighthouse. Frontier hasn't published the rule, but these are the only
+# empty systems with an allegiance and no faction behind it (233 on Spansh,
+# 2026-12-09), and every one checked in game was blocked. An ordinary
+# unclaimed system has no allegiance. Tourist beacon systems are blocked too
+# (beacons.py).
+LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid site system"}
+
+
+def locked_by_game(record: dict) -> str:
+    """Why the game won't let anyone colonise this empty system, or ""."""
+    if ((record.get("population") or 0) > 0 or record.get("controlling_minor_faction")
+            or record.get("minor_faction_presences")):
+        return ""
+    allegiance = record.get("allegiance")
+    if allegiance and allegiance != "None":
+        kind = LOCKED_KINDS.get(allegiance, f"a special {allegiance} system with no faction")
+        return f"it's {kind}, which the game doesn't allow colonising"
+    if beacons.has_beacon(record.get("name", "")):
+        return "it has a tourist beacon, which the game doesn't allow colonising"
+    return ""
+
+
 def is_truly_unclaimed(hit: dict) -> bool:
     """Population 0 alone misses systems that host megaships, installations
     or a controlling faction (e.g. 21 Eridani). Reject those, plus anything
@@ -61,6 +86,8 @@ def is_truly_unclaimed(hit: dict) -> bool:
     if hit.get("is_colonised") or hit.get("is_being_colonised"):
         return False
     if hit.get("controlling_minor_faction") or hit.get("minor_faction_presences"):
+        return False
+    if locked_by_game(hit):
         return False
     return all(s.get("type") in FLEET_CARRIER_TYPES for s in hit.get("stations") or [])
 
@@ -453,7 +480,7 @@ def fetch_live_records(
 
 LIVE_CLAIM_FIELDS = ("is_colonised", "is_being_colonised", "population",
                      "controlling_minor_faction", "minor_faction_presences",
-                     "stations", "needs_permit", "updated_at")
+                     "stations", "needs_permit", "allegiance", "updated_at")
 
 
 def claim_problem(record: dict) -> str:
@@ -466,6 +493,9 @@ def claim_problem(record: dict) -> str:
         return "it is populated"
     if record.get("controlling_minor_faction") or record.get("minor_faction_presences"):
         return "a faction is present"
+    locked = locked_by_game(record)
+    if locked:
+        return locked
     if any(s.get("type") not in FLEET_CARRIER_TYPES for s in record.get("stations") or []):
         return "it has a station"
     if record.get("needs_permit"):

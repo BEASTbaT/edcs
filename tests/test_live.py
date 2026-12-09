@@ -60,6 +60,36 @@ class ClaimProblemTest(unittest.TestCase):
         self.assertIn("station", p({"stations": [{"type": "Outpost"}]}))
         self.assertEqual(p({"stations": [{"type": "Drake-Class Carrier"}]}), "")
 
+    def test_systems_the_game_locks(self):
+        # Shapes of real records (Spansh, 2026-12-09), all blocked in game.
+        lighthouse = {"name": "Jackson's Lighthouse", "population": 0,
+                      "allegiance": "Federation", "government": "Confederacy",
+                      "controlling_minor_faction": None,
+                      "stations": [{"type": "Drake-Class Carrier"}]}
+        guardian = {"name": "HIP 41730", "population": 0, "allegiance": "Guardian",
+                    "government": "None"}
+        for rec in (lighthouse, guardian):
+            self.assertIn("doesn't allow colonising", spansh.claim_problem(rec))
+            self.assertFalse(spansh.is_truly_unclaimed(rec))
+        self.assertIn("Guardian site", spansh.locked_by_game(guardian))
+        # Tourist beacon systems have no allegiance; both were blocked in game.
+        for name in ("Synuefe RA-L d9-49", "col 285 sector vu-m c8-1"):
+            rec = {"name": name, "population": 0}
+            self.assertIn("tourist beacon", spansh.claim_problem(rec))
+            self.assertFalse(spansh.is_truly_unclaimed(rec))
+        # A populated system with a beacon (Sol) is explained by its population.
+        self.assertEqual(spansh.locked_by_game({"name": "Sol", "population": 1}), "")
+        # An ordinary empty system has no allegiance, and a populated or
+        # faction-held one is explained by its population or faction.
+        for rec in ({"population": 0}, {"population": 0, "allegiance": None},
+                    {"population": 0, "allegiance": "None"}):
+            self.assertEqual(spansh.locked_by_game(rec), "")
+            self.assertTrue(spansh.is_truly_unclaimed(rec))
+        self.assertEqual(spansh.locked_by_game({"population": 5, "allegiance": "Empire"}), "")
+        self.assertIn("faction", spansh.claim_problem(
+            {"population": 0, "allegiance": "Independent",
+             "controlling_minor_faction": "Some Faction"}))
+
     def test_overlay_replaces_claim_fields_only(self):
         hit = {"id64": 1, "name": "A", "body_count": 9, "is_being_colonised": False,
                "stations": [{"type": "Outpost"}]}
