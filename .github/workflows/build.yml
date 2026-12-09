@@ -1,4 +1,5 @@
-# Tests and both builds, on every push and pull request.
+# Tests and both builds, on every push and pull request, except ones that only
+# touch the documentation listed under DOCS_ONLY below.
 #
 # The repo is public, so Actions minutes are free and there's no reason to
 # hold builds back for on-demand runs. Each build is launched once with
@@ -9,10 +10,21 @@
 # what was tested here.
 name: Build
 
+# DOCS_ONLY: files that never go into a build. LICENSE, NOTICE and licenses/
+# are bundled into the app (and checked by the tests), so they still build.
+# Releases always build: workflow_call ignores these filters.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - ".signpath/README.md"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - ".signpath/README.md"
   workflow_dispatch:
   workflow_call:
     inputs:
