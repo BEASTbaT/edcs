@@ -4,9 +4,7 @@
 
 Windows shows these details under Properties > Details, and antivirus tools
 treat an exe with a product name, publisher and version as less suspicious
-than a bare one. Values come from version.py so they follow each release. SignPath's
-signing rules check ProductName against the project name ("EDCS") and
-ProductVersion against the release version.
+than a bare one. Values come from version.py so they follow each release.
 
     python make_version_info.py build/version_info.txt
 """

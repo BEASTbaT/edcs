@@ -19,9 +19,9 @@ reads live data from [Spansh](https://spansh.co.uk).
 
 Each download is a single file, so there's nothing to install.
 
-- **Windows:** double-click the exe. Until releases are code-signed (see the
-  [code signing policy](#code-signing-policy)), SmartScreen may warn you the
-  first time. Choose **More info**, then **Run anyway**.
+- **Windows:** double-click the exe. The exe isn't code-signed, so
+  SmartScreen may warn you the first time. Choose **More info**, then
+  **Run anyway**.
 - **Linux:** make the file executable (`chmod +x EDCS-linux-x86_64.AppImage`)
   and run it. Your distro needs FUSE for AppImages, and most have it already.
 
@@ -221,23 +221,6 @@ game files. It only talks to two services:
 Like any website, both see your IP address and EDCS's version number. Links to
 Spansh, Inara, EDSM and Raven Colonial open in your browser only when you
 click them. Your settings, session and saved searches stay on your computer.
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
-
-Signing applies to the Windows exe, starting with the first release after
-SignPath approves the project. Only builds made by this repository's GitHub
-Actions workflows, from the source code in this repository, are signed, and
-every signed release is approved by hand.
-
-- Committers and reviewers: [BEASTbaT](https://github.com/BEASTbaT)
-- Approvers: [BEASTbaT](https://github.com/BEASTbaT)
-
-Changes from anyone else (pull requests) are reviewed before they're merged.
-See the [privacy policy](#privacy-policy) for what EDCS sends over the
-network.
 
 ## License
 

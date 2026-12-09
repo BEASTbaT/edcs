@@ -4,9 +4,8 @@
 
 The GPL asks an interactive program to show its copyright, that there is no
 warranty, and where the licence is; the licence texts of everything bundled
-into a build are viewable here offline. SignPath's signing rules ask that
-automatic network use is described and can be turned off, which is what the
-start-up update check switch is for.
+into a build are viewable here offline. Automatic network use is described,
+and the start-up update check can be turned off.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ import theme
 import version
 
 REPO_URL = f"https://github.com/{version.RELEASES_REPO}"
-POLICY_URL = f"{REPO_URL}#code-signing-policy"
 PRIVACY_URL = f"{REPO_URL}#privacy-policy"
 
 PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in "
@@ -126,7 +124,6 @@ class AboutDialog(tk.Toplevel):
                 ("Licence", lambda: show_text(self, "EDCS licence", licence_text())),
                 ("Third-party licences",
                  lambda: show_text(self, "Third-party licences", third_party_text())),
-                ("Code signing policy", lambda: webbrowser.open(POLICY_URL)),
                 ("Privacy policy", lambda: webbrowser.open(PRIVACY_URL))):
             ttk.Button(links, text=text, style="Small.TButton",
                        command=action).pack(side="left", padx=(0, 6))

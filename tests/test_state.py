@@ -106,7 +106,7 @@ class VersionTest(unittest.TestCase):
 
     def test_release_notes_drop_the_policy_footer(self):
         body = ("Faster searches.\n\n<!-- edcs:footer -->\n---\n"
-                "[Code signing policy](https://example.org)")
+                "[Privacy policy](https://example.org)")
         self.assertEqual(updater.release_notes(body), "Faster searches.")
         self.assertEqual(updater.release_notes("  Just notes \n"), "Just notes")
 

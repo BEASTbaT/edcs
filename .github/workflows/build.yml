@@ -19,19 +19,12 @@ on:
     paths-ignore:
       - "README.md"
       - "docs/**"
-      - ".signpath/README.md"
   pull_request:
     paths-ignore:
       - "README.md"
       - "docs/**"
-      - ".signpath/README.md"
   workflow_dispatch:
   workflow_call:
-    inputs:
-      sign:
-        description: "Sign the Windows exe through SignPath (releases only)"
-        type: boolean
-        default: false
 
 # When release.yml calls this, github.workflow is "Release", so a release
 # never shares a group with (or gets cancelled by) an ordinary build.
@@ -77,42 +70,6 @@ jobs:
             --name EDCS --icon assets/edcs.ico --add-data "assets:assets" app.py
           mv dist/EDCS.exe dist/EDCS-windows-x64.exe
           ls -l dist
-          echo "version=$(python -c 'import version; print(version.VERSION)')" >> "$GITHUB_OUTPUT"
-        id: build
-      # Releases only (release.yml passes sign: true once SignPath is set up).
-      # SignPath checks the exe came from this workflow on a GitHub-hosted
-      # runner, then waits for a manual approval in SignPath before signing.
-      - name: Upload the unsigned exe for signing
-        if: inputs.sign
-        id: upload-unsigned
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/EDCS-windows-x64.exe
-          archive: false
-          if-no-files-found: error
-      - name: Sign with SignPath (approve the request in SignPath)
-        if: inputs.sign
-        uses: signpath/github-action-submit-signing-request@v2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
-          parameters: |
-            version: "${{ steps.build.outputs.version }}"
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 7200
-          output-artifact-directory: signed
-          skip-decompress: true
-      - name: Use the signed exe
-        if: inputs.sign
-        shell: pwsh
-        run: |
-          Move-Item -Force signed\EDCS-windows-x64.exe dist\EDCS-windows-x64.exe
-          $sig = Get-AuthenticodeSignature dist\EDCS-windows-x64.exe
-          if ($sig.Status -ne 'Valid') { throw "Signature check failed: $($sig.Status) $($sig.StatusMessage)" }
-          "signed by $($sig.SignerCertificate.Subject)"
       # A --windowed exe has no console, so judge it by its exit code.
       - name: Smoke test
         shell: pwsh

@@ -85,7 +85,7 @@ FOOTER_MARKER = "<!-- edcs:footer -->"
 
 def release_notes(body: str) -> str:
     """The "what's new" part of a release body. Releases end with links to
-    the code signing and privacy policies after FOOTER_MARKER, which the
+    the privacy policy and licence after FOOTER_MARKER, which the
     update prompt doesn't need."""
     return body.split(FOOTER_MARKER, 1)[0].strip()
 

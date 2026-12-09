@@ -49,7 +49,7 @@ class LicensingTest(unittest.TestCase):
         for word in ("Python", "--- Tcl ---", "--- Tk ---", "verbatim"):
             self.assertIn(word, text)
 
-    def test_exe_details_match_signing_rules(self):
+    def test_exe_details_follow_version(self):
         info = make_version_info.render()
         self.assertIn(f"StringStruct('ProductName', '{version.APP_NAME}')", info)
         self.assertIn(f"StringStruct('ProductVersion', '{version.VERSION}')", info)
