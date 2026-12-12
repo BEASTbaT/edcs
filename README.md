@@ -43,7 +43,8 @@ today. EDCS removes everything you can't actually take: systems with
 stations, megaships, a controlling faction, a permit lock, or a claim
 already in progress. It also removes the systems the game keeps out of
 colonisation: Guardian and Thargoid sites, prison megaship systems, landmarks
-such as Jackson's Lighthouse, and systems with a tourist beacon. Fleet
+such as Jackson's Lighthouse, systems with a tourist beacon, and systems with
+a special surface site such as Jameson's crash site. Fleet
 carriers don't count, since they move around and don't block claims. For each result it shows where to buy the claim and how
 far away that is.
 
@@ -137,7 +138,23 @@ what Raven will show and why.
 - **Plan bridge** plans or re-plans a route to the selected system with
   whatever Max bridges is set to, handy when a route came back empty.
 - **A colour key** under the results: orange for the top three, yellow when
-  someone else is claiming nearby, grey for claimed or unreachable systems.
+  someone else is claiming nearby, grey for claimed or unreachable systems,
+  red for systems you flagged.
+- **Flag unavailable** marks the selected systems as not claimable when the
+  game refuses a claim but Spansh shows no reason. Flagged systems stay in
+  your results, shown in red with a ⚑ before the name. The bridge planner
+  never uses a flagged system as a bridge. Each bridge in a route also has
+  its own Flag button: flag one the game refused and the route is re-planned
+  around it. **Unflag** removes a flag. Flags are stored only on your
+  computer and aren't shared with anyone.
+- **A ⚠ before the name** means [Raven Colonial](https://ravencolonial.com)
+  shows someone at work there: a published system nickname, a CMDR assigned
+  as architect, or structures built or under construction. Select the
+  system to see what Raven shows. Nicknames come from Raven's public list;
+  the architect and structures are checked when you select a system or press
+  **Refresh live**, so the ⚠ for those appears once you've looked at it. It's
+  only a hint: such a system isn't necessarily claimed, and one without a ⚠
+  may still be taken.
 
 ### Fresh claim status
 Spansh's search can run about an hour behind its live data. Once a search
@@ -152,6 +169,15 @@ Spansh last heard about it.
 While a search runs, the results area shows what's happening, how far along
 it is and roughly how many seconds are left. The estimate learns how fast
 searches run on your connection, so it gets better the more you use it.
+
+### Kind to the services it uses
+EDCS keeps the full system data it downloads from Spansh in a cache on your
+computer for 14 days, so running a search again in the same area fetches far
+less (a repeat direct search makes about a third of the requests). Claim
+status is never taken from the cache: it's always checked live. **Refresh
+live** always fetches fresh data. The cache is kept under 50 MB by dropping
+the systems you haven't used for longest; **About** shows its size and can
+clear it.
 
 ### Pick up where you left off
 EDCS reopens exactly as you left it: the same search, results, planned
@@ -209,20 +235,26 @@ workflow.
 ## Privacy policy
 
 EDCS has no accounts, analytics or tracking, and never sends personal data or
-game files. It only talks to two services:
+game files. It only talks to three services:
 
 - **[Spansh](https://spansh.co.uk)**, for everything it shows: the searches
   you run (reference system, filters, system names you look up), live checks
   of the systems in your results, and a re-check of your last session's
   systems when you reopen it.
+- **[Raven Colonial](https://ravencolonial.com)**, to download its public list
+  of published system nicknames (one small file, at most once every two
+  days), and to look up the architect and structures of a system you select
+  or refresh. Only that system's ID is sent, and each answer is reused for 12
+  hours.
 - **GitHub**, to ask at start-up whether a newer EDCS release exists, and to
   download it if you choose to update. You can turn the start-up check off
   under **About**. See GitHub's
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
-Like any website, both see your IP address and EDCS's version number. Links to
+Like any website, each sees your IP address and EDCS's version number. Links to
 Spansh, Inara, EDSM and Raven Colonial open in your browser only when you
-click them. Your settings, session and saved searches stay on your computer.
+click them. Your settings, session and saved searches stay on your computer,
+and so does a cache of system data from Spansh (see below).
 
 ## License
 
@@ -244,7 +276,8 @@ EDCS stands on the work of the colonisation community:
   [Elite Dangerous Wiki](https://elite-dangerous.fandom.com/wiki/Tourist_Beacon)'s
   beacon list.
 - Ground-slot estimates and the Raven comparisons follow
-  [Raven Colonial](https://ravencolonial.com).
+  [Raven Colonial](https://ravencolonial.com), which also publishes the system
+  nicknames EDCS shows.
 - Economy rules, purposes and supply setups follow CMDR Dubior's
   [Advanced Colonization Guide](https://docs.google.com/document/d/1XI4z6Q9wFjBFk0mH3bdl33nw3df18pvUYXXGtVfSXbI/),
   [Supply System Guide](https://docs.google.com/document/d/1SL45xutvD8l5U6Flv-fEyGCLQUywXXlXhjBW99XwPJM/)

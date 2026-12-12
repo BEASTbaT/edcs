@@ -49,6 +49,18 @@ class SnapshotTest(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
+    def test_flags_round_trip(self):
+        self.assertEqual(state.load_flags(), {})
+        state.save_flags({"42": {"name": "Test", "at": 1.5}})
+        self.assertEqual(state.load_flags(), {"42": {"name": "Test", "at": 1.5}})
+        state.save_flags({})
+        self.assertEqual(state.load_flags(), {})
+
+    def test_damaged_flags_file_is_ignored(self):
+        with open(state.flags_path(), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        self.assertEqual(state.load_flags(), {})
+
     def test_round_trip_through_json(self):
         results = {"scores": [state.score_to_dict(sample_score())],
                    "hits": {"42": {"id64": 42, "name": "Test"}},

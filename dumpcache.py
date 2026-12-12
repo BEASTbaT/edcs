@@ -1,0 +1,208 @@
+# EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
+"""Disk cache for Spansh full system records (/api/dump/<id64>).
+
+Why: a search fetches about 60 full records and a bridge search more, and
+running the same area again (new filters, a new purpose) used to fetch them
+all again. Spansh is a one-person service; this keeps EDCS's load on it down.
+
+What is safe to cache: EDCS only reads the bodies from these records
+(scoring, purposes, picks). Whether a system is claimed comes from search
+results and live /api/system checks, which are never cached.
+
+Size (measured 2026-12-12): a 34-body record is 56 KB raw, 12 KB compressed;
+a direct and a bridge search around Synuefe stored 120 systems in 0.6 MB,
+about 5 KB each. So a search adds well under 1 MB and the cap below holds
+roughly 10,000 systems. Running the same search again went from 94 Spansh
+requests to 34 (direct) and from 153 to 93 (bridge).
+Records expire after 14 days so newly scanned bodies show up; Refresh live
+always fetches fresh. When the cache passes MAX_BYTES, the least recently
+used records are dropped until it is under TRIM_TO_BYTES, so trimming
+happens now and then rather than after every search.
+
+Storage: one SQLite file in the user's cache folder, compressed JSON per
+system. One file rather than thousands avoids slow virus scans on Windows.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+import zlib
+
+import version
+
+MAX_AGE_S = 14 * 86400
+MAX_BYTES = 50 * 1024 * 1024
+TRIM_TO_BYTES = 40 * 1024 * 1024
+
+_lock = threading.Lock()
+_conn: sqlite3.Connection | None = None
+_total = 0          # bytes of compressed data stored, kept in step with the table
+
+
+def cache_dir() -> str:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") \
+            or os.path.expanduser("~")
+        path = os.path.join(base, version.APP_NAME, "Cache")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        path = os.path.join(base, version.APP_NAME.lower())
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def db_path() -> str:
+    return os.path.join(cache_dir(), "systems.sqlite")
+
+
+def _db() -> sqlite3.Connection | None:
+    """The shared connection, opened on first use. None if the cache can't
+    be opened; EDCS then simply works without it."""
+    global _conn, _total
+    if _conn is None:
+        try:
+            conn = sqlite3.connect(db_path(), check_same_thread=False, timeout=10)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("CREATE TABLE IF NOT EXISTS records (id64 INTEGER PRIMARY KEY, "
+                         "fetched_at REAL NOT NULL, used_at REAL NOT NULL, "
+                         "data BLOB NOT NULL)")
+            conn.commit()
+            _total = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) "
+                                  "FROM records").fetchone()[0]
+            _conn = conn
+        except sqlite3.Error:
+            return None
+    return _conn
+
+
+def get(id64: int, now: float | None = None) -> dict | None:
+    """A cached record younger than MAX_AGE_S, or None."""
+    now = time.time() if now is None else now
+    with _lock:
+        db = _db()
+        if db is None:
+            return None
+        try:
+            row = db.execute("SELECT fetched_at, data FROM records WHERE id64 = ?",
+                             (int(id64),)).fetchone()
+            if row is None or now - row[0] >= MAX_AGE_S:
+                return None
+            db.execute("UPDATE records SET used_at = ? WHERE id64 = ?", (now, int(id64)))
+            db.commit()
+            return json.loads(zlib.decompress(row[1]))
+        except (sqlite3.Error, zlib.error, ValueError):
+            return None
+
+
+def put(id64: int, record: dict, now: float | None = None) -> None:
+    global _total
+    now = time.time() if now is None else now
+    try:
+        blob = zlib.compress(json.dumps(record, separators=(",", ":")).encode(), 6)
+    except (TypeError, ValueError):
+        return
+    with _lock:
+        db = _db()
+        if db is None:
+            return
+        try:
+            old = db.execute("SELECT LENGTH(data) FROM records WHERE id64 = ?",
+                             (int(id64),)).fetchone()
+            db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)",
+                       (int(id64), now, now, blob))
+            db.commit()
+            _total += len(blob) - (old[0] if old else 0)
+        except sqlite3.Error:
+            return
+        if _total > MAX_BYTES:
+            _trim_locked(now)
+
+
+def _trim_locked(now: float) -> None:
+    """Drop expired records, then the least recently used, until the cache
+    is under TRIM_TO_BYTES. Caller holds _lock."""
+    global _total
+    db = _conn
+    if db is None:
+        return
+    try:
+        db.execute("DELETE FROM records WHERE fetched_at <= ?", (now - MAX_AGE_S,))
+        total = db.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM records").fetchone()[0]
+        if total > TRIM_TO_BYTES:
+            drop, freed = [], 0
+            for id64, size in db.execute(
+                    "SELECT id64, LENGTH(data) FROM records ORDER BY used_at ASC"):
+                if total - freed <= TRIM_TO_BYTES:
+                    break
+                drop.append((id64,))
+                freed += size
+            db.executemany("DELETE FROM records WHERE id64 = ?", drop)
+            total -= freed
+        db.commit()
+        db.execute("VACUUM")    # give the freed space back to the disk
+        _total = total
+    except sqlite3.Error:
+        pass
+
+
+def tidy(now: float | None = None) -> None:
+    """Start-up housekeeping: drop expired records and enforce the size cap."""
+    now = time.time() if now is None else now
+    with _lock:
+        db = _db()
+        if db is None:
+            return
+        try:
+            expired = db.execute("SELECT COUNT(*) FROM records WHERE fetched_at <= ?",
+                                 (now - MAX_AGE_S,)).fetchone()[0]
+        except sqlite3.Error:
+            return
+        if expired or _total > MAX_BYTES:
+            _trim_locked(now)
+
+
+def stats() -> tuple[int, int]:
+    """(number of systems, bytes on disk)."""
+    with _lock:
+        db = _db()
+        if db is None:
+            return 0, 0
+        try:
+            count = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        except sqlite3.Error:
+            count = 0
+    try:
+        size = os.path.getsize(db_path())
+    except OSError:
+        size = 0
+    return count, size
+
+
+def clear() -> None:
+    global _total
+    with _lock:
+        db = _db()
+        if db is None:
+            return
+        try:
+            db.execute("DELETE FROM records")
+            db.commit()
+            db.execute("VACUUM")
+            _total = 0
+        except sqlite3.Error:
+            pass
+
+
+def close() -> None:
+    """For tests: forget the open connection."""
+    global _conn, _total
+    with _lock:
+        if _conn is not None:
+            _conn.close()
+        _conn, _total = None, 0

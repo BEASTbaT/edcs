@@ -17,6 +17,7 @@ import webbrowser
 from tkinter import ttk
 from typing import Callable
 
+import dumpcache
 import theme
 import version
 
@@ -24,9 +25,11 @@ REPO_URL = f"https://github.com/{version.RELEASES_REPO}"
 PRIVACY_URL = f"{REPO_URL}#privacy-policy"
 
 PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in "
-           "your last session when you reopen it, and (if the option below is on) "
-           "asks GitHub at start-up whether a newer version exists. It sends no "
-           "personal data or game files, and has no analytics or tracking.")
+           "your last session when you reopen it, downloads Raven Colonial's public "
+           "list of system nicknames and asks Raven about systems you select, and "
+           "(if the option below is on) asks GitHub at start-up whether a newer "
+           "version exists. It sends no personal data or game files, and has no "
+           "analytics or tracking.")
 
 
 def bundled(name: str) -> str:
@@ -117,6 +120,15 @@ class AboutDialog(tk.Toplevel):
         ttk.Button(row, text="Check now", style="Small.TButton",
                    command=on_check_now).pack(side="left", padx=(12, 0))
 
+        cache_row = ttk.Frame(card, style="Card.TFrame")
+        cache_row.pack(anchor="w", fill="x", pady=(10, 0))
+        self.cache_var = tk.StringVar()
+        ttk.Label(cache_row, textvariable=self.cache_var,
+                  style="CardMuted.TLabel").pack(side="left")
+        ttk.Button(cache_row, text="Clear cache", style="Small.TButton",
+                   command=self._clear_cache).pack(side="left", padx=(12, 0))
+        self._show_cache()
+
         links = ttk.Frame(card, style="Card.TFrame")
         links.pack(anchor="w", pady=(14, 0))
         for text, action in (
@@ -133,3 +145,13 @@ class AboutDialog(tk.Toplevel):
               "Developments.", "CardMuted.TLabel", 14)
         ttk.Button(card, text="Close", command=self.destroy).pack(anchor="e", pady=(14, 0))
         self.bind("<Escape>", lambda _e: self.destroy())
+
+    def _show_cache(self) -> None:
+        count, size = dumpcache.stats()
+        cap = dumpcache.MAX_BYTES // (1024 * 1024)
+        self.cache_var.set(f"System data cache: {count:,} systems, "
+                           f"{size / (1024 * 1024):.1f} MB (kept under {cap} MB)")
+
+    def _clear_cache(self) -> None:
+        dumpcache.clear()
+        self._show_cache()

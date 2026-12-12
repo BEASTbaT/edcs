@@ -18,6 +18,7 @@ import time
 import requests
 
 import beacons
+import dumpcache
 import features
 import version
 
@@ -59,8 +60,47 @@ FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
 # empty systems with an allegiance and no faction behind it (233 on Spansh,
 # 2026-12-09), and every one checked in game was blocked. An ordinary
 # unclaimed system has no allegiance. Tourist beacon systems are blocked too
-# (beacons.py).
+# (beacons.py), and so are systems with a special surface site such as
+# Jameson's crash site in HIP 12099 (see load_surface_sites) or the abandoned
+# Holloway Bioscience facility in Snake Sector GW-W c1-1 (SITE_LANDMARKS).
 LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid site system"}
+
+# Codex landmarks (Spansh records them per body once a player has logged
+# them) that mark a site the game keeps out of colonisation, matched on the
+# landmark's subtype. Frontier hasn't published this either. Each type passed
+# a matched test (Spansh, 2026-12-10): for every system with the landmark
+# that could have been claimed (empty, no permit, within 15 LY of a populated
+# system), we took the claim rate of the ordinary claimable systems within
+# 15 LY of it. Summed, that gives the claims to expect if the landmark made
+# no difference. Systems with the catch-all "Unknown" landmark came out as
+# expected (23 claimed, 26.3 expected); these did not:
+#   Abandoned Base 0 claimed / 16.5 expected, Crashed Ship 0 / 6.4,
+#   Wrecked Ship 0 / 16.5, Thargoid Structure 0 / 24.4, Thargoid Device
+#   0 / 13.7, Thargoid Barnacle Barbs 0 / 79.9, Thargoid Caustic Generator
+#   1 / 7.4, and the spire sites (Thargoid Spire, Barnacle Matrix, Coral Root
+#   and Toughened Spear Roots, the same 45 systems) 0 / 32.6.
+# Left out until checked in game: Guardian ruins and Thargoid Scout
+# Shipwreck (too few claims nearby to tell), and landmark types the test had
+# no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
+_THARGOID = "a Thargoid site"
+SITE_LANDMARKS = {
+    "Abandoned Base": "an abandoned base",
+    "Crashed Ship": "a crashed ship site",
+    "Wrecked Ship": "a wrecked ship site",
+    **dict.fromkeys(("Thargoid Structure", "Thargoid Device", "Thargoid Barnacle Barbs",
+                     "Thargoid Barnacle Matrix", "Thargoid Spire", "Thargoid Caustic Generator",
+                     "Coral Root", "Toughened Spear Roots"), _THARGOID),
+}
+
+
+def _site_landmark(record: dict) -> tuple[str, str] | None:
+    """(what, body name) of the first site landmark in a record, or None."""
+    for body in record.get("bodies") or []:
+        for mark in body.get("landmarks") or []:
+            what = SITE_LANDMARKS.get(mark.get("subtype"))
+            if what:
+                return what, body.get("name", "")
+    return None
 
 
 def locked_by_game(record: dict) -> str:
@@ -74,6 +114,15 @@ def locked_by_game(record: dict) -> str:
         return f"it's {kind}, which the game doesn't allow colonising"
     if beacons.has_beacon(record.get("name", "")):
         return "it has a tourist beacon, which the game doesn't allow colonising"
+    site = _site_landmark(record)
+    if site:
+        what, body = site
+        where = features.short_name(body, record.get("name", "")) if body else ""
+        on = f" on {where}" if where else ""
+        return f"it has {what}{on}, which the game doesn't allow colonising"
+    if has_surface_site(record.get("name", "")):
+        return ("it has a special surface site (such as a crash site), which the "
+                "game doesn't allow colonising")
     return ""
 
 
@@ -131,6 +180,38 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
     if "error" in data:
         raise SpanshError(f"Spansh body search error: {data['error']}")
     return data
+
+
+# Special surface sites: crashed and wrecked ships, abandoned bases, Thargoid
+# sites and the like show up as an "Other" surface signal on a body. Within
+# 500 LY of Sol 203 systems have one, and none has ever been colonised, while
+# 50-98% of the claimable systems around them have been (Spansh, 2026-12-09).
+# Spansh's system records don't carry body signals, so each search looks up
+# the bodies with one in its area first and remembers their systems.
+SITE_FILTER = {"signals": [{"name": "Other", "comparison": "<=>", "value": [1, 1000]}]}
+_surface_sites: set[str] = set()     # lower-case system names
+_sites_lock = threading.Lock()
+
+
+def load_surface_sites(reference: str, radius_ly: float) -> int:
+    """Remember the systems within ``radius_ly`` of ``reference`` that have
+    a special surface site. Returns how many were found."""
+    found: set[str] = set()
+    page = 0
+    while True:
+        data = _body_page(SITE_FILTER, reference, radius_ly, page)
+        found.update(b["system_name"].lower() for b in data.get("results", []))
+        page += 1
+        if (not data.get("results") or page * BODY_PAGE >= data.get("count", 0)
+                or page * BODY_PAGE >= BODY_SCAN_CAP):
+            break
+    with _sites_lock:
+        _surface_sites.update(found)
+    return len(found)
+
+
+def has_surface_site(system_name: str) -> bool:
+    return (system_name or "").lower() in _surface_sites
 
 
 def _pages(count: int) -> int:
@@ -398,13 +479,22 @@ def resolve_system_names(id64s: list[int]) -> dict[int, str]:
     return names
 
 
-def fetch_system_dump(id64: int) -> dict:
-    """Full system record with per-body rings, signals, landability, etc."""
+def fetch_system_dump(id64: int, fresh: bool = False) -> dict:
+    """Full system record with per-body rings, signals, landability, etc.
+    Served from the disk cache (dumpcache.py) when it holds a recent copy,
+    unless ``fresh``. Only the bodies are used, so a cached copy never
+    hides a claim: claim status comes from the live checks."""
+    if not fresh:
+        cached = dumpcache.get(id64)
+        if cached is not None:
+            return cached
     _throttled_wait(0.15)
     resp = _session.get(f"{BASE_URL}/dump/{id64}", timeout=30)
     if resp.status_code != 200:
         raise SpanshError(f"Spansh dump failed for {id64} (HTTP {resp.status_code})")
-    return resp.json()["system"]
+    record = resp.json()["system"]
+    dumpcache.put(id64, record)
+    return record
 
 
 def fetch_dumps_parallel(
@@ -412,12 +502,22 @@ def fetch_dumps_parallel(
     cancel_event: threading.Event | None = None,
     progress=None,
     workers: int = 4,
+    fresh: bool = False,
 ) -> dict[int, dict]:
-    """Fetch several system dumps concurrently. Failures are skipped."""
+    """Fetch several system dumps concurrently, cached ones first (unless
+    ``fresh``). Failures are skipped."""
     dumps: dict[int, dict] = {}
-    done = 0
+    if not fresh:
+        for id64 in id64s:
+            cached = dumpcache.get(id64)
+            if cached is not None:
+                dumps[id64] = cached
+    missing = [i for i in id64s if i not in dumps]
+    done = len(dumps)
+    if progress and done:
+        progress(done, len(id64s))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch_system_dump, i): i for i in id64s}
+        futures = {pool.submit(fetch_system_dump, i, True): i for i in missing}
         for fut in concurrent.futures.as_completed(futures):
             done += 1
             if cancel_event is not None and cancel_event.is_set():

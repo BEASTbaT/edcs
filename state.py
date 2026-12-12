@@ -118,6 +118,26 @@ def save_prefs(prefs: dict) -> None:
     _write_json(prefs_path(), stamp({k: prefs[k] for k in PREF_DEFAULTS if k in prefs}))
 
 
+# ------------------------------------------------------------------- flags --
+# Systems the player has marked as unavailable when Spansh doesn't show why
+# (e.g. the game refused the claim). Stored only on this computer, keyed by
+# id64 as a string, so they apply to every search and save.
+def flags_path() -> str:
+    return os.path.join(config_dir(), "flags.json")
+
+
+def load_flags() -> dict[str, dict]:
+    data = _read_json(flags_path()) or {}
+    systems = data.get("systems")
+    if not isinstance(systems, dict):
+        return {}
+    return {k: v for k, v in systems.items() if isinstance(v, dict)}
+
+
+def save_flags(flags: dict[str, dict]) -> None:
+    _write_json(flags_path(), stamp({"systems": flags, "saved_at": time.time()}))
+
+
 def stamp(snapshot: dict) -> dict:
     snapshot["format"] = FORMAT
     snapshot["app_version"] = version.VERSION

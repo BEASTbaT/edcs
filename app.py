@@ -29,10 +29,12 @@ import requests
 
 import about
 import bridging
+import dumpcache
 import eta
 import features
 import neterrors
 import purposes
+import raven
 import scoring
 import spansh
 import state
@@ -54,6 +56,9 @@ def on_edge(hop_ly: float) -> bool:
     """Judged on the one-decimal value shown, so a hop labelled 14.9 is flagged."""
     return round(hop_ly, 1) >= EDGE_HOP_LY
 
+
+FLAG_MARK = "⚑ "   # shown before the name of a system the player flagged
+RAVEN_MARK = "⚠ "  # ...and of one with a published Raven Colonial nickname
 
 COLUMNS = {
     "score": ("SCORE", 80, "e"),
@@ -121,6 +126,11 @@ class App(tk.Tk):
         self._eta_shown: float | None = None
         self._loading_text = ""
         self._back: dict | None = None        # results to return to after a targeted search
+        self.flags = state.load_flags()       # systems the player marked unavailable
+        raven.load_cached()                   # Raven nicknames saved on disk; no network
+        raven.load_cached_systems()           # Raven per-system answers from the last 12 h
+        self._raven_after: str | None = None  # pending select-and-wait Raven check
+        self._raven_pending: set[int] = set() # systems queued for a Raven check
 
         self._build_header()
         self._build_controls()
@@ -146,6 +156,14 @@ class App(tk.Tk):
         self.prefs = state.load_prefs()
         if self.prefs["check_updates"]:
             threading.Thread(target=self._check_for_update, daemon=True).start()
+        threading.Thread(target=self._refresh_raven, daemon=True).start()
+        threading.Thread(target=dumpcache.tidy, daemon=True).start()
+
+    def _refresh_raven(self) -> None:
+        """Download Raven's nickname list if the saved one is two days old
+        (see raven.py for the traffic rules), then redraw the rows."""
+        if raven.refresh_if_stale():
+            self.msg_queue.put(("raven",))
 
     @staticmethod
     def _select_all(event) -> str:
@@ -333,27 +351,39 @@ class App(tk.Tk):
         ttk.Label(acts, text="SELECTED", style="Section.TLabel").pack(side="left", padx=(0, 6))
         for text, cmd in (("Targeted search", self.target_selected),
                           ("Refresh live", self.refresh_selected),
-                          ("Plan bridge", self.plan_selected)):
+                          ("Plan bridge", self.plan_selected),
+                          ("⚑ Flag unavailable", self.flag_selected),
+                          ("Unflag", self.unflag_selected)):
             ttk.Button(acts, text=text, style="Small.TButton",
                        command=cmd).pack(side="left", padx=2)
         self._acts = acts
         self.summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.summary_var, style="CardMuted.TLabel").pack(side="right")
 
-        # Colour key, below the table.
+        # Colour key, below the table: row colours on the first line, the
+        # name symbols and other notes on the second.
         legend = ttk.Frame(results, style="Card.TFrame")
         legend.pack(side="bottom", fill="x", pady=(6, 0))
-        for colour, text, font in (
-                (theme.ACCENT, "Top 3 scores", None),
-                (theme.WARN, "Someone else is claiming within 15 LY", None),
-                (theme.FAINT, "Claimed, no route, or doesn't fit the purpose", None),
-                (theme.MUTED, "Italic: search data only, no full record yet", self.fonts.italic)):
-            if font is None:
-                tk.Label(legend, text="■", foreground=colour, background=theme.SURFACE,
-                         font=self.fonts.small).pack(side="left", padx=(0, 4))
-            tk.Label(legend, text=text, foreground=theme.MUTED, background=theme.SURFACE,
-                     font=font or self.fonts.small).pack(side="left", padx=(0, 16))
-        tk.Label(legend, text="≥ bridges: the least it could take, until the route is planned",
+        colours = ttk.Frame(legend, style="Card.TFrame")
+        colours.pack(fill="x")
+        for colour, text in (
+                (theme.ACCENT, "Top 3 scores"),
+                (theme.WARN, "Someone else is claiming within 15 LY"),
+                (theme.FAINT, "Claimed, no route, or doesn't fit the purpose"),
+                (theme.BAD, "⚑ You flagged it unavailable")):
+            tk.Label(colours, text="■", foreground=colour, background=theme.SURFACE,
+                     font=self.fonts.small).pack(side="left", padx=(0, 4))
+            tk.Label(colours, text=text, foreground=theme.MUTED, background=theme.SURFACE,
+                     font=self.fonts.small).pack(side="left", padx=(0, 16))
+        notes = ttk.Frame(legend, style="Card.TFrame")
+        notes.pack(fill="x", pady=(2, 0))
+        for text, font in (
+                ("⚠ Raven Colonial shows a nickname, architect or structures: "
+                 "a hint, not a claim", self.fonts.small),
+                ("Italic: search data only, no full record yet", self.fonts.italic)):
+            tk.Label(notes, text=text, foreground=theme.MUTED, background=theme.SURFACE,
+                     font=font).pack(side="left", padx=(0, 16))
+        tk.Label(notes, text="≥ bridges: the least it could take, until the route is planned",
                  foreground=theme.FAINT, background=theme.SURFACE,
                  font=self.fonts.small).pack(side="right")
 
@@ -383,6 +413,7 @@ class App(tk.Tk):
         self.tree.tag_configure("race", foreground=theme.WARN)
         self.tree.tag_configure("dim", foreground=theme.FAINT)
         self.tree.tag_configure("estimate", font=self.fonts.italic)
+        self.tree.tag_configure("flagged", foreground=theme.BAD)
 
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
@@ -439,6 +470,7 @@ class App(tk.Tk):
         t.tag_configure("section", font=self.fonts.heading, foreground=theme.FAINT,
                         spacing1=10, spacing3=3)
         t.tag_configure("score", font=self.fonts.big, foreground=theme.ACCENT)
+        t.tag_configure("flag", font=self.fonts.big, foreground=theme.BAD)
         t.tag_configure("bold", font=self.fonts.bold)
         t.tag_configure("mono", font=self.fonts.mono)
         t.tag_configure("bar", font=self.fonts.mono, foreground=theme.ACCENT)
@@ -707,6 +739,9 @@ class App(tk.Tk):
             if canonical != ref:
                 q.put(("reference", canonical))
                 ref = canonical
+            q.put(("status", "Checking for special surface sites nearby"))
+            hop = spansh.CLAIM_RANGE_LY
+            spansh.load_surface_sites(ref, radius + (hop * (max_bridges + 1) if bridge else 0))
             names = picked = None
             if picks:
                 q.put(("phase", "picks", 2 * len(picks)))
@@ -728,7 +763,6 @@ class App(tk.Tk):
             else:
                 q.put(("status", f"Searching Spansh for {noun} near {ref}"))
             q.put(("phase", "search", max_results))
-            hop = spansh.CLAIM_RANGE_LY
             hits = spansh.search_candidates(
                 ref, radius, min_bodies, max_bodies, max_results,
                 cancel_event=self.cancel_event,
@@ -871,7 +905,8 @@ class App(tk.Tk):
             try:
                 plan = bridging.plan_route(
                     hit_by_id[s.id64], max_bridges, self._neighbours,
-                    spansh.resolve_system_names, self.cancel_event)
+                    spansh.resolve_system_names, self.cancel_event,
+                    avoid=self._flagged_ids())
             except spansh.SpanshError:
                 failed += 1  # left unplanned; selecting the row retries
                 continue
@@ -901,7 +936,8 @@ class App(tk.Tk):
                 list(ids), cancel_event=self.cancel_event,
                 progress=lambda done, total: q.put(("progress", done, total))))
         broken = {iid: p for iid, p in plans.items() if p.status == "ok" and any(
-            spansh.claim_problem(self._live.get(b.id64) or {}) for b in p.bridges)}
+            spansh.claim_problem(self._live.get(b.id64) or {}) or self._is_flagged(b.id64)
+            for b in p.bridges)}
         for iid, old in broken.items():
             if self.cancel_event.is_set():
                 break
@@ -911,7 +947,8 @@ class App(tk.Tk):
             q.put(("status", f"A bridge to {hit['name']} was just claimed; re-planning"))
             try:
                 plan = bridging.plan_route(hit, max_bridges, self._neighbours,
-                                           spansh.resolve_system_names, self.cancel_event)
+                                           spansh.resolve_system_names, self.cancel_event,
+                                           avoid=self._flagged_ids())
             except spansh.SpanshError:
                 continue
             q.put(("route", iid, plan))
@@ -927,7 +964,7 @@ class App(tk.Tk):
             q.put(("status", f"Planning a bridge route to {hit['name']}"))
             plan = bridging.plan_route(hit, max_bridges or self.result_max_bridges,
                                        self._neighbours, spansh.resolve_system_names,
-                                       self.cancel_event)
+                                       self.cancel_event, avoid=self._flagged_ids())
             q.put(("route", iid, plan))
             if plan.status == "ok":
                 self._check_bridges({iid: plan}, {hit["id64"]: hit},
@@ -947,6 +984,7 @@ class App(tk.Tk):
         """Re-check a reopened session: its claim data may be days old."""
         q = self.msg_queue
         try:
+            self._load_sites_for_query(max_bridges)
             claimed, _text = self._live_check(scores)
             plans = {i: p for i, p in plans.items() if int(i) not in claimed}
             replanned = self._check_bridges(plans, hit_by_id, max_bridges) if plans else ""
@@ -959,6 +997,23 @@ class App(tk.Tk):
         except Exception as exc:
             q.put(("idle", f"Couldn't re-check claims ({neterrors.short(exc)}); "
                            "search again before you commit."))
+
+    def _load_sites_for_query(self, max_bridges: int) -> None:
+        """Special surface sites for a reopened session's area, so a re-check
+        can spot them (spansh.load_surface_sites). Best effort."""
+        query = self.query or {}
+        hop = spansh.CLAIM_RANGE_LY
+        try:
+            if self.result_mode == MODE_TARGET and self.results:
+                # The target as Spansh spells it (a typed name may differ in case).
+                target = next(iter(self.results.values())).name
+                spansh.load_surface_sites(target, hop * (max_bridges + 1))
+            elif query.get("reference"):
+                extra = hop * (max_bridges + 1) if self.result_mode == MODE_BRIDGE else 0
+                spansh.load_surface_sites(query["reference"],
+                                          float(query.get("radius") or 0) + extra)
+        except (spansh.SpanshError, requests.RequestException, ValueError):
+            pass
 
     def _score_one(self, hit: dict, dump: dict | None, purpose: str,
                    pop_name: str) -> scoring.SystemScore:
@@ -984,6 +1039,7 @@ class App(tk.Tk):
             q.put(("status", f"Looking up {name}"))
             hit = spansh.find_system(name)
             name = hit["name"]
+            spansh.load_surface_sites(name, spansh.CLAIM_RANGE_LY * (max_bridges + 1))
             q.put(("phase", "names", 1))
             q.put(("status", "Finding the nearest inhabited system"))
             pop_id = hit.get("nearest_populated_id64")
@@ -1010,7 +1066,8 @@ class App(tk.Tk):
                 q.put(("status", f"{name} is {npd:.1f} LY from inhabited space. "
                                  "Planning a bridge route"))
                 plan = bridging.plan_route(hit, max_bridges, self._neighbours,
-                                           spansh.resolve_system_names, self.cancel_event)
+                                           spansh.resolve_system_names, self.cancel_event,
+                                           avoid=self._flagged_ids())
                 q.put(("route", str(score.id64), plan))
                 status += self._check_bridges({str(score.id64): plan},
                                               {hit["id64"]: hit}, max_bridges)
@@ -1038,7 +1095,8 @@ class App(tk.Tk):
                              f"system{'s' if len(ids) != 1 else ''}"))
             dumps = spansh.fetch_dumps_parallel(
                 ids, cancel_event=self.cancel_event,
-                progress=lambda done, total: q.put(("progress", done, total)))
+                progress=lambda done, total: q.put(("progress", done, total)),
+                fresh=True)   # Refresh live: never the disk cache
             fresh = []
             for iid, hit, pop_name in targets:
                 dump = dumps.get(hit["id64"])
@@ -1089,6 +1147,10 @@ class App(tk.Tk):
                     self.estimator.progress(done, total)
                 elif kind == "live":
                     self._set_live(msg[1], msg[2], msg[3])
+                elif kind == "raven":
+                    if len(msg) > 1:
+                        self._raven_pending.discard(msg[1])
+                    self._redraw_rows()
                 elif kind == "reference":
                     self.ref_var.set(msg[1])
                     if self.query:
@@ -1214,11 +1276,14 @@ class App(tk.Tk):
             bridges, route = "0", "directly claimable"
         else:
             bridges, route = "✗", f"no route within {self.result_max_bridges} bridges"
+        flagged_bridges = self._flagged_bridges(plan)
+        if flagged_bridges and not s.claimed:
+            route = f"⚑ route uses a system you flagged ({flagged_bridges[0]}) · {route}"
 
         values = {
             "score": score,
             "bridges": bridges,
-            "name": s.name,
+            "name": self._name_marks(s.id64) + s.name,
             "distance": f"{s.distance:.1f}",
             "meta": f"{s.meta_score:.1f}",
             "fit": ((("✓ " if fit.fits else "✗ ") + fit.summary) if fit is not None
@@ -1296,11 +1361,15 @@ class App(tk.Tk):
         claimed = sum(1 for s in self.results.values() if s.claimed)
         if claimed:
             parts.append(f"{claimed} claimed recently")
+        flagged = sum(1 for s in self.results.values() if self._is_flagged(s.id64))
+        if flagged:
+            parts.append(f"{flagged} flagged by you")
         unfit, unchecked = self.hidden
         if unfit or unchecked:
             parts.append(f"hidden: {unfit} didn't fit, {unchecked} not checked")
         scores = [s.score for s in self.results.values()
-                  if s.score is not None and not s.claimed and s.purpose_checked]
+                  if s.score is not None and not s.claimed and s.purpose_checked
+                  and not self._is_flagged(s.id64)]
         if scores:
             parts.append(f"best {max(scores):.1f}")
         self.summary_var.set("  ·  ".join(parts))
@@ -1324,6 +1393,8 @@ class App(tk.Tk):
             if not m:
                 return 99.0
             return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
+        if key == "name":
+            return raw.removeprefix(FLAG_MARK).removeprefix(RAVEN_MARK).lower()
         if key in NUMERIC_COLUMNS:
             try:
                 return float(raw.lstrip("≤~").replace(",", ""))
@@ -1349,7 +1420,8 @@ class App(tk.Tk):
 
     def _restyle_rows(self) -> None:
         ranked = sorted((s.score for s in self.results.values()
-                         if s.score is not None and not s.claimed and s.purpose_checked),
+                         if s.score is not None and not s.claimed and s.purpose_checked
+                         and not self._is_flagged(s.id64)),
                         reverse=True)
         top_cut = ranked[2] if len(ranked) >= 3 else (ranked[-1] if ranked else None)
         for pos, iid in enumerate(self.tree.get_children()):
@@ -1358,7 +1430,9 @@ class App(tk.Tk):
             tags = ["stripe_a" if pos % 2 == 0 else "stripe_b"]
             unfit = (self.result_purpose != purposes.NONE_KEY
                      and (s.purpose is None or not s.purpose.fits))
-            if s.score is None or unfit or s.claimed:
+            if self._is_flagged(s.id64):
+                tags.append("flagged")   # overrides the other colours
+            elif s.score is None or unfit or s.claimed:
                 tags.append("dim")
             elif plan is not None and plan.competing:
                 tags.append("race")
@@ -1388,6 +1462,36 @@ class App(tk.Tk):
             self.tree.item(iid, values=self._row_values(self.results[iid]))
             self._start_worker(self._plan_worker, iid)
         self._show_detail(self._selected())
+        self._schedule_raven_check()
+
+    # --------------------------------------------------------------- raven --
+    def _schedule_raven_check(self) -> None:
+        """Check Raven for the selected system once it has stayed selected
+        for a moment, so arrowing through the list doesn't fire a request
+        per row. Only ever one system, and raven.py's cache and limits apply."""
+        if self._raven_after is not None:
+            self.after_cancel(self._raven_after)
+            self._raven_after = None
+        iid = self._selected_iid()
+        if iid and len(self.tree.selection()) == 1 and raven.needs_fetch(int(iid)):
+            self._raven_after = self.after(600, lambda: self._start_raven_checks([iid]))
+
+    def _start_raven_checks(self, iids: list[str],
+                            max_age: float = raven.SYSTEM_TTL_S) -> None:
+        self._raven_after = None
+        ids = [int(i) for i in iids if raven.needs_fetch(int(i), max_age)
+               and int(i) not in self._raven_pending]
+        if not ids:
+            return
+        self._raven_pending.update(ids)
+
+        def work() -> None:
+            for id64 in ids:
+                raven.fetch_system(id64, max_age)
+                self.msg_queue.put(("raven", id64))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._refresh_detail_if_selected(self._selected_iid() or "")
 
     def _write(self, text: str, *tags: str) -> None:
         self.detail_text.insert("end", text, tags)
@@ -1397,6 +1501,51 @@ class App(tk.Tk):
         btn = ttk.Button(self.detail_text, text="Copy", style="Copy.TButton", width=5,
                          cursor="hand2", command=lambda: self._copy(name, what))
         self.detail_text.window_create("end", window=btn, padx=6, align="center")
+        self._copy_buttons.append(btn)
+
+    def _raven_detail(self, id64: int) -> None:
+        """One line on what Raven Colonial shows for the system."""
+        info = raven.system_info(id64)
+        seen = (f" (checked {self._ago(info.checked_at)})" if info is not None else "")
+        if raven.has_activity(id64):
+            self._write(f"⚠ On Raven Colonial: {raven.describe(id64)}{seen}. ", "warn")
+            self._write("Someone may be planning or building here. It's only a hint, not "
+                        "proof the system is taken: check the galaxy map before you "
+                        "commit.\n", "muted")
+            if info is None and id64 in self._raven_pending:
+                self._write("Checking Raven Colonial for an architect and structures…\n",
+                            "faint")
+        elif id64 in self._raven_pending:
+            self._write("Checking Raven Colonial for a nickname, architect and "
+                        "structures…\n", "faint")
+        elif info is not None and not info.found:
+            self._write(f"Raven Colonial: nobody has set up this system there{seen}.\n",
+                        "faint")
+        elif info is not None:
+            extra = f" ({raven.describe(id64)})" if raven.describe(id64) else ""
+            self._write(f"Raven Colonial: no nickname, architect or structures built"
+                        f"{extra}{seen}.\n", "faint")
+        elif raven.check_failed(id64):
+            self._write("Raven Colonial couldn't be checked just now; it will be tried "
+                        "again later.\n", "faint")
+
+    @staticmethod
+    def _ago(ts: float) -> str:
+        mins = max(0, int((time.time() - ts) // 60))
+        if mins < 1:
+            return "just now"
+        if mins < 60:
+            return f"{mins} min ago"
+        return f"{mins // 60} h ago"
+
+    def _flag_button(self, id64: int, name: str) -> None:
+        """A small Flag / Unflag toggle inline in the detail text, for bridge
+        systems that aren't rows in the results."""
+        flagged = self._is_flagged(id64)
+        btn = ttk.Button(self.detail_text, text="Unflag" if flagged else "⚑ Flag",
+                         style="Copy.TButton", width=7, cursor="hand2",
+                         command=lambda: self._apply_flags([(str(id64), name)], not flagged))
+        self.detail_text.window_create("end", window=btn, align="center")
         self._copy_buttons.append(btn)
 
     def _show_detail(self, s: scoring.SystemScore | None) -> None:
@@ -1424,6 +1573,16 @@ class App(tk.Tk):
                     f"{s.main_star or 'star unknown'}\n", "muted")
 
         purpose_on = self.result_purpose != purposes.NONE_KEY
+        flag = self.flags.get(str(s.id64))
+        if flag is not None:
+            when = flag.get("at")
+            when = (f" on {time.strftime('%d %b %Y', time.localtime(when))}"
+                    if isinstance(when, (int, float)) else "")
+            self._write("⚑ FLAGGED UNAVAILABLE", "flag")
+            self._write(f"   You flagged this system as unavailable{when}. Spansh doesn't "
+                        "show a reason, so EDCS still lists it. The flag is only stored "
+                        "on this computer; press Unflag to remove it.\n", "bad")
+        self._raven_detail(s.id64)
         if s.claimed:
             self._write("NOT CLAIMABLE", "score")
             after = (" Its data is below for reference." if target
@@ -1590,6 +1749,9 @@ class App(tk.Tk):
                     "confirm the green sphere covers it in-game.\n", "warn")
         for note in plan.competing:
             self._write(f"⚠ {note}\n", "warn")
+        for name in self._flagged_bridges(plan):
+            self._write(f"⚑ You flagged bridge {name} as unavailable. Press Plan bridge "
+                        "to find a route around it.\n", "bad")
 
         self._write("ROUTE\n", "section")
         self._write("Start  ", "faint")
@@ -1600,7 +1762,12 @@ class App(tk.Tk):
         for n, b in enumerate(plan.bridges, 1):
             self._write(f"{n}.  ", "faint")
             self._write(b.name, "bold")
+            if self._is_flagged(b.id64):
+                self._write(" ⚑ flagged", "bad")
+            if raven.has_activity(b.id64):
+                self._write(f" ⚠ on Raven: {raven.describe(b.id64)}", "warn")
             self._copy_button(b.name, f"bridge {n} system")
+            self._flag_button(b.id64, b.name)
             self._write(f"  {b.score:.1f}/10", "good" if b.score >= 7 else
                     "warn" if b.score >= 4 else "bad")
             self._write(f"   {b.hop_ly:.1f} LY hop\n", "muted")
@@ -1676,6 +1843,7 @@ class App(tk.Tk):
         if self._busy():
             self._status("Wait for the current search to finish (or press Esc).")
             return
+        self._start_raven_checks(iids, raven.REFRESH_MIN_S)
         targets = [(i, self.hits.get(i) or {"id64": int(i), "name": self.results[i].name},
                     self.results[i].nearest_populated_name) for i in iids]
         plans = {i: self.plans[i] for i in iids
@@ -1734,6 +1902,110 @@ class App(tk.Tk):
         self._show_detail(s)
         self._start_worker(self._plan_worker, iid, max_bridges,
                            plan=[("routes", 1), ("bridgecheck", max_bridges)])
+
+    # --------------------------------------------------------------- flags --
+    def _is_flagged(self, id64) -> bool:
+        return str(id64) in self.flags
+
+    def _name_marks(self, id64) -> str:
+        return ((FLAG_MARK if self._is_flagged(id64) else "")
+                + (RAVEN_MARK if raven.has_activity(id64) else ""))
+
+    def _redraw_rows(self) -> None:
+        """Re-render every row, e.g. after flags or Raven nicknames change."""
+        for iid in self.tree.get_children():
+            self.tree.item(iid, values=self._row_values(self.results[iid]))
+        self._resort()
+        self._update_summary()
+        self._show_detail(self._selected())
+
+    def _flagged_ids(self) -> frozenset[int]:
+        """Flagged systems as id64s, for the bridge planner (worker threads)."""
+        return frozenset(int(k) for k in list(self.flags))
+
+    def _flagged_bridges(self, plan: bridging.BridgePlan | None) -> list[str]:
+        if plan is None or plan.status != "ok":
+            return []
+        return [b.name for b in plan.bridges if self._is_flagged(b.id64)]
+
+    def flag_selected(self) -> None:
+        """Mark the selected systems as unavailable, on this computer only."""
+        self._set_flags(flag=True)
+
+    def unflag_selected(self) -> None:
+        self._set_flags(flag=False)
+
+    def _set_flags(self, flag: bool) -> None:
+        iids = [i for i in self.tree.selection() if i in self.results]
+        if not iids:
+            self._status(f"Select one or more systems to {'flag' if flag else 'unflag'} "
+                         "(Ctrl or Shift + click for several).")
+            return
+        self._apply_flags([(iid, self.results[iid].name) for iid in iids], flag)
+
+    def _apply_flags(self, items: list[tuple[str, str]], flag: bool) -> None:
+        """Flag or unflag systems given as (id64 string, name) pairs."""
+        changed = []
+        for iid, name in items:
+            if flag and iid not in self.flags:
+                self.flags[iid] = {"name": name, "at": time.time()}
+                changed.append(name)
+            elif not flag and self.flags.pop(iid, None) is not None:
+                changed.append(name)
+        if not changed:
+            self._status("Already flagged." if flag else "None of those are flagged.")
+            return
+        try:
+            state.save_flags(self.flags)
+        except OSError as exc:
+            self._status(f"Couldn't save flags: {exc}")
+        self._redraw_rows()   # rows whose route uses a changed system change too
+        what = changed[0] if len(changed) == 1 else f"{len(changed)} systems"
+        self._status(f"Flagged {what} as unavailable (saved on this computer only)."
+                     if flag else f"Removed the flag from {what}.")
+        if flag:
+            self._replan_flagged_routes(what)
+
+    def _replan_flagged_routes(self, what: str) -> None:
+        """Re-plan every route that now runs through a flagged bridge."""
+        iids = [iid for iid, p in self.plans.items()
+                if iid in self.hits and self._flagged_bridges(p)]
+        if not iids:
+            return
+        if self._busy():
+            self._status(f"Flagged {what}. {len(iids)} route(s) use it as a bridge; "
+                         "press Plan bridge on them once the search finishes.")
+            return
+        for iid in iids:
+            self.planning.add(iid)
+        self._start_worker(self._replan_worker, iids, self.result_max_bridges,
+                           plan=[("routes", len(iids))])
+
+    def _replan_worker(self, iids: list[str], max_bridges: int) -> None:
+        q = self.msg_queue
+        done = 0
+        try:
+            q.put(("phase", "routes", len(iids)))
+            for n, iid in enumerate(iids):
+                hit = self.hits[iid]
+                q.put(("status", f"Re-planning the route to {hit['name']} around "
+                                 "your flagged system"))
+                q.put(("progress", n, len(iids)))
+                plan = bridging.plan_route(hit, max_bridges, self._neighbours,
+                                           spansh.resolve_system_names, self.cancel_event,
+                                           avoid=self._flagged_ids())
+                q.put(("route", iid, plan))
+                done += 1
+            q.put(("idle", f"Re-planned {done} route{'s' if done != 1 else ''} "
+                           "around your flagged system."))
+        except bridging.RouteCancelled:
+            for iid in iids[done:]:
+                q.put(("route_cancelled", iid))
+            q.put(("idle", "Re-planning cancelled; press Plan bridge to try again."))
+        except Exception as exc:
+            for iid in iids[done:]:
+                q.put(("route_cancelled", iid))
+            q.put(("idle", f"Re-planning failed: {neterrors.short(exc)}"))
 
     def _go_back(self) -> None:
         if self._back is None or self._busy():

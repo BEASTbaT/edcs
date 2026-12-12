@@ -90,6 +90,55 @@ class ClaimProblemTest(unittest.TestCase):
             {"population": 0, "allegiance": "Independent",
              "controlling_minor_faction": "Some Faction"}))
 
+    def test_special_surface_sites(self):
+        # HIP 12099 (Jameson's crash site) was blocked in game. Its bodies with
+        # an "Other" surface signal come from a body search around the area.
+        pages = [{"count": 2, "results": [{"system_name": "HIP 12099"},
+                                          {"system_name": "HIP 54181"}]}]
+        original = spansh._body_page
+        spansh._body_page = lambda filters, ref, radius, page: pages[page]
+        try:
+            self.assertEqual(spansh.load_surface_sites("Sol", 100), 2)
+        finally:
+            spansh._body_page = original
+        rec = {"name": "hip 12099", "population": 0}
+        self.assertIn("surface site", spansh.claim_problem(rec))
+        self.assertFalse(spansh.is_truly_unclaimed(rec))
+        self.assertTrue(spansh.is_truly_unclaimed({"name": "HIP 12100", "population": 0}))
+
+    def test_site_landmarks(self):
+        # Snake Sector GW-W c1-1: the abandoned Holloway Bioscience facility
+        # is logged as an "Abandoned Base" landmark on AB 5 b.
+        rec = {"name": "Snake Sector GW-W c1-1", "population": 0, "bodies": [
+            {"name": "Snake Sector GW-W c1-1 AB 5 a",
+             "landmarks": [{"type": "Bark Mounds", "subtype": "Bark Mounds"}]},
+            {"name": "Snake Sector GW-W c1-1 AB 5 b",
+             "landmarks": [{"type": "Lava Spout", "subtype": "Iron Magma Lava Spout"},
+                           {"type": "Abandoned Base", "subtype": "Abandoned Base"}]}]}
+        self.assertEqual(spansh.claim_problem(rec), "it has an abandoned base on AB 5 b, "
+                                                    "which the game doesn't allow colonising")
+        self.assertFalse(spansh.is_truly_unclaimed(rec))
+        barnacles = {"name": "X", "population": 0, "bodies": [
+            {"name": "X 1", "landmarks": [{"type": "Thargoid Barnacle Barbs",
+                                           "subtype": "Thargoid Barnacle Barbs"}]}]}
+        self.assertIn("Thargoid site", spansh.claim_problem(barnacles))
+        caustic = {"name": "Z", "population": 0, "bodies": [
+            {"name": "Z 1", "landmarks": [{"type": "Thargoid",
+                                           "subtype": "Thargoid Caustic Generator"}]}]}
+        self.assertIn("Thargoid site", spansh.claim_problem(caustic))
+        # Life and geology don't block, and neither does the catch-all "Unknown".
+        # Guardian ruins and the scout wreck are unproven, so they don't either,
+        # and a matching type alone doesn't count: only the subtype was tested.
+        plain = {"name": "Y", "population": 0, "bodies": [
+            {"name": "Y 1", "landmarks": [{"type": "Bacterium", "subtype": "Bacterium Aurasus"},
+                                          {"type": "Unknown", "subtype": "Unknown"},
+                                          {"type": "Guardian", "subtype": "Guardian Codex"},
+                                          {"type": "Thargoid",
+                                           "subtype": "Thargoid Scout Shipwreck"},
+                                          {"type": "Thargoid Barnacle Matrix",
+                                           "subtype": "Major Thargoid Spire"}]}]}
+        self.assertTrue(spansh.is_truly_unclaimed(plain))
+
     def test_overlay_replaces_claim_fields_only(self):
         hit = {"id64": 1, "name": "A", "body_count": 9, "is_being_colonised": False,
                "stations": [{"type": "Outpost"}]}

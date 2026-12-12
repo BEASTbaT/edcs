@@ -137,6 +137,24 @@ class PlanRouteTest(unittest.TestCase):
         self.assertEqual(plan.status, "ok")
         self.assertEqual([b.name for b in plan.bridges], ["D1", "D2"])
 
+    def test_avoids_flagged_bridges(self):
+        # Same layout as above, but the direct-line bridge is only flagged
+        # by the player; the planner must still detour.
+        g = FakeGalaxy([
+            POP,
+            system("Flagged", 2, 13),
+            system("D1", 3, 10, y=-8),
+            system("D2", 4, 20, y=-6),
+            system("T", 5, 26),
+        ])
+        plan = bridging.plan_route(g.get("T"), 3, g.neighbours, g.names)
+        self.assertEqual([b.name for b in plan.bridges], ["Flagged"])
+        plan = bridging.plan_route(g.get("T"), 3, g.neighbours, g.names, avoid={2})
+        self.assertEqual(plan.status, "ok")
+        self.assertEqual([b.name for b in plan.bridges], ["D1", "D2"])
+        plan = bridging.plan_route(g.get("T"), 3, g.neighbours, g.names, avoid={2, 3})
+        self.assertEqual(plan.status, "none")
+
     def test_no_route_within_limit(self):
         g = FakeGalaxy([POP, system("B1", 2, 14), system("B2", 3, 28),
                         system("T", 4, 42)])

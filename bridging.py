@@ -32,7 +32,7 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Collection
 
 import scoring
 import spansh
@@ -201,11 +201,14 @@ def plan_route(
     neighbours: Callable[[str], list[dict]],
     resolve_names: Callable[[list[int]], dict[int, str]] | None = None,
     cancel_event: threading.Event | None = None,
+    avoid: Collection[int] = (),
 ) -> BridgePlan:
     """Find a chain of at most ``max_bridges`` claimable bridge systems from
     populated space to ``target`` (a Spansh search hit with x/y/z and
     nearest_populated_distance). ``neighbours(name)`` returns hits within
-    15 LY of a system (see spansh.neighbours)."""
+    15 LY of a system (see spansh.neighbours). Systems whose id64 is in
+    ``avoid`` (flagged unavailable by the player) are never used as bridges."""
+    avoid = frozenset(avoid)
     cache: dict[str, list[dict]] = {}
     dead_ends: set[tuple[int, int]] = set()
     queries = 0
@@ -229,6 +232,7 @@ def plan_route(
         options = [
             h for h in around(node)
             if h["id64"] not in used
+            and h["id64"] not in avoid
             and h.get("distance", 99.0) <= HOP_LY + _EPS
             and (h.get("nearest_populated_distance") or 0.0) <= limit
             and _claimable_bridge(h)
