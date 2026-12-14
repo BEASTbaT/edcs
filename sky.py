@@ -113,6 +113,15 @@ class Backdrop:
     text: str
     size: float
 
+    def __post_init__(self) -> None:
+        if self.kind not in CHECKED:
+            object.__setattr__(self, "text", f"{self.text} (WIP)")
+
+
+# Checked in game: being inside a nebula's region (see the module notes).
+# The rest is labelled WIP until someone has looked.
+CHECKED = {"inside"}
+
 
 def _coords(record: dict) -> tuple[float, float, float] | None:
     c = record.get("coords") or record

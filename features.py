@@ -338,6 +338,16 @@ class View:
     deg: float = 0.0
     fixed: bool = False
 
+    def __post_init__(self) -> None:
+        if self.kind in UNCHECKED_VIEWS:
+            object.__setattr__(self, "text", f"{self.text} {WIP}")
+
+
+# Views not yet checked in game (labelled WIP). Checked 2026-12-14/15: a
+# planet fixed in the sky (Synuefe OU-M d8-102 4 a a, 58°) and pink water
+# worlds (Synuefe NU-M d8-21 3, Synuefe UY-N b40-7 B 4).
+UNCHECKED_VIEWS = {"partner", "star", "exotic", "inside_rings", "rings_above", "skims"}
+
 
 def _star_name(star: dict) -> str:
     return star.get("spectralClass") or _sub(star).split(" (")[0]
@@ -424,11 +434,96 @@ class Pick:
     confirm: bool = False
     sight: str | None = None
     min_count: int = 1                # matching bodies needed (first body filter)
+    likely: Callable[[dict], float] | None = None   # see "likely matches" below
+    wip: bool = False                 # not yet checked in game: labels say so
+
+    def __post_init__(self) -> None:
+        if self.wip:
+            object.__setattr__(self, "label", f"{self.label} {WIP}")
+            if self.sight:
+                object.__setattr__(self, "sight", f"{self.sight} {WIP}")
 
     @property
     def in_systems_search(self) -> bool:
         """The systems search alone filters on it; no body search needed."""
         return not self.bodies
+
+
+# ------------------------------------------------------- likely matches --
+# The searches for confirm picks are coarse, so many candidates fail the
+# full-record test. Spansh's body-search results carry more than the filters
+# can use: each body's parent chain (type and subtype, no radius), its orbit
+# and whether it is tidally locked. A pick's ``likely`` rates one search
+# result 0..1 from those, and the systems with the most likely bodies get
+# their full records first. It only orders the checking; the full record
+# still decides. Parent sizes are typical values for the subtype.
+WIP = "(WIP)"
+_TYPICAL_KM = (("gas giant", 65000.0), ("Water giant", 30000.0), ("Earth-like", 6400.0),
+               ("Water world", 7000.0), ("Ammonia", 6500.0), ("High metal", 4000.0),
+               ("Icy", 3000.0), ("Rocky Ice", 3000.0), ("Metal-rich", 2000.0),
+               ("Rocky", 1500.0))
+_TYPICAL_SUN_RADII = (("giant", 20.0), ("Wolf-Rayet", 5.0), ("O (", 10.0), ("B (", 4.0),
+                      ("A (", 2.0), ("F (", 1.3), ("G (", 1.0), ("K (", 0.8), ("M (", 0.5),
+                      ("Brown dwarf", 0.1), ("T Tauri", 2.0))
+
+
+def _typical(subtype: str, table, default: float) -> float:
+    return next((r for marker, r in table if marker in subtype), default)
+
+
+def _first_parent(b: dict) -> dict:
+    parents = b.get("parents") or []
+    return parents[0] if parents and isinstance(parents[0], dict) else {}
+
+
+def _est_deg(radius_km: float, b: dict, scale: float = 1.0) -> float:
+    sma = b.get("semi_major_axis") or 0
+    return _angle(radius_km, sma * scale * AU_KM, b.get("radius") or 0) if sma else 0.0
+
+
+def _likely_fixed(b: dict) -> float:
+    p = _first_parent(b)
+    if p.get("type") != "Planet" or not b.get("is_rotational_period_tidally_locked"):
+        return 0.0
+    deg = _est_deg(_typical(p.get("subtype") or "", _TYPICAL_KM, 3000.0), b)
+    return 1.0 if deg >= 25 else 0.3 if deg >= 12 else 0.05
+
+
+def _likely_partner(b: dict) -> float:
+    if _first_parent(b).get("type") != "Null":
+        return 0.0
+    # a pair of similar bodies: separation about twice the body's own orbit
+    deg = _est_deg(b.get("radius") or 0, b, 2.0)
+    return 1.0 if deg >= 25 else 0.3 if deg >= 12 else 0.05
+
+
+def _likely_world(world: str) -> Callable[[dict], float]:
+    return lambda b: 1.0 if _first_parent(b).get("subtype") == world else 0.0
+
+
+def _likely_star(b: dict) -> float:
+    p = _first_parent(b)
+    if p.get("type") != "Star":
+        return 0.0
+    radius = _typical(p.get("subtype") or "", _TYPICAL_SUN_RADII, 1.0) * SUN_RADIUS_KM
+    deg = _est_deg(radius, b)
+    return 1.0 if deg >= 15 else 0.3 if deg >= 6 else 0.05
+
+
+def _likely_ring_moon(tilted: bool) -> Callable[[dict], float]:
+    def rate(b: dict) -> float:
+        if _first_parent(b).get("type") != "Planet":
+            return 0.0
+        if not tilted:
+            return 1.0
+        inc = abs(b.get("orbital_inclination") or 0) % 180
+        return 1.0 if abs(90 - abs(90 - inc)) >= RING_VIEW_TILT_DEG else 0.1
+    return rate
+
+
+def _likely_nested(b: dict) -> float:
+    chain = [p.get("type") for p in (b.get("parents") or [])[:3] if isinstance(p, dict)]
+    return 1.0 if chain == ["Planet"] * 3 else 0.0
 
 
 def _range(lo: float, hi: float) -> dict:
@@ -456,7 +551,7 @@ def _sky(key: str, world: str, short: str) -> "Pick":
     return Pick(key, f"{world} in the sky from a landable moon",
                 "Views from the surface", f"{short} in the sky", _world_in_sky(world),
                 bodies=(_NEAR_WORLD, _subtypes(world)), confirm=True,
-                sight=f"{world} in the sky")
+                sight=f"{world} in the sky", likely=_likely_world(world), wip=True)
 
 
 def _life(key: str, label: str, spansh_name: str, genus: str) -> "Pick":
@@ -557,29 +652,33 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
 
     Pick("fixed_planet", "Huge planet fixed in the sky (tidally locked moon, 30°+)",
          "Views from the surface", "planet fixed in the sky", _planet_fixed,
-         bodies=(_CLOSE_MOON,), confirm=True, sight="Huge planet fixed in the sky"),
+         bodies=(_CLOSE_MOON,), confirm=True, sight="Huge planet fixed in the sky",
+         likely=_likely_fixed),
     Pick("partner_sky", "Binary partner planet filling the sky (30°+)",
          "Views from the surface", "binary partner in the sky", _partner_fills_sky,
-         bodies=(_CLOSE_MOON,), confirm=True, sight="Binary partner fills the sky"),
+         bodies=(_CLOSE_MOON,), confirm=True, sight="Binary partner fills the sky",
+         likely=_likely_partner, wip=True),
     _sky("elw_sky", "Earth-like world", "Earth-like"),
     _sky("ww_sky", "Water world", "water world"),
     _sky("aw_sky", "Ammonia world", "ammonia world"),
     Pick("huge_star", "Huge star in the sky (20°+)", "Views from the surface", "huge star",
-         _huge_star, bodies=(_NEAR_STAR,), confirm=True, sight="Huge star in the sky"),
+         _huge_star, bodies=(_NEAR_STAR,), confirm=True, sight="Huge star in the sky",
+         likely=_likely_star, wip=True),
     Pick("skims_star", "Landable whose orbit dives close to its star",
          "Views from the surface", "skims its star", _skims_star,
          bodies=({**_LANDABLE, "orbital_eccentricity": _range(0.8, 1)},), confirm=True,
-         sight="Landable that skims its star"),
+         sight="Landable that skims its star", likely=_likely_star, wip=True),
     Pick("inside_rings", "Moon orbiting inside its planet's rings", "Views from the surface",
          "moon inside rings", _inside_rings, bodies=(_NEAR_RINGS, _RINGED), confirm=True,
-         sight="Moon inside its planet's rings"),
+         sight="Moon inside its planet's rings", likely=_likely_ring_moon(False), wip=True),
     Pick("rings_above", "Rings seen from above (tilted moon near the rings)",
          "Views from the surface", "rings from above", _rings_from_above,
-         bodies=(_NEAR_RINGS, _RINGED), confirm=True, sight="Rings seen from above"),
+         bodies=(_NEAR_RINGS, _RINGED), confirm=True, sight="Rings seen from above",
+         likely=_likely_ring_moon(True), wip=True),
     Pick("exotic_host", "Landable orbiting a neutron star, black hole or white dwarf",
          "Views from the surface", "exotic star overhead", _exotic_host,
          systems=(_subtypes(*BLACK_HOLES, "Neutron Star", *WHITE_DWARFS),), confirm=True,
-         sight="Landable orbiting an exotic star"),
+         sight="Landable orbiting an exotic star", wip=True),
 
     # Spansh's genus names; the record test uses the game's codex names, from
     # EDMC-BioScan's rulesets (brain trees and anemones also seen in Spansh).
@@ -620,7 +719,7 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
 
     Pick("nested_moon", "Moon of a moon of a moon", "Oddities", "moon of a moon of a moon",
          _nested_moon, bodies=({"semi_major_axis": _range(0, 0.002)},), confirm=True,
-         sight="Moon of a moon of a moon"),
+         sight="Moon of a moon of a moon", likely=_likely_nested),
     Pick("arrive_planet", "Arrival point is a planet, not a star", "Oddities",
          "arrive at a planet",
          lambda b, ctx: b.get("type") == "Planet"
@@ -736,7 +835,14 @@ def notable(system: str, bodies: list[dict]) -> list[tuple[str, list[str]]]:
 
 
 def notable_text(found: list[tuple[str, list[str]]] | None) -> str:
-    """Short text for the results table."""
+    """Short text for the results table: how many kinds of sight, then
+    which (the table sorts on the number; hovering shows the bodies)."""
     if not found:
         return "—"
-    return ", ".join(f"{len(n)}× {label}" if len(n) > 1 else label for label, n in found)
+    return f"{len(found)} · " + ", ".join(f"{len(n)}× {label}" if len(n) > 1 else label
+                                         for label, n in found)
+
+
+def notable_lines(found: list[tuple[str, list[str]]] | None) -> list[str]:
+    """One line per sight with its bodies, for the table's hover text."""
+    return [f"{label}: {', '.join(bodies)}" for label, bodies in found or []]

@@ -99,13 +99,22 @@ Some must-haves can't be searched for directly: Spansh can't tell which body
 a moon orbits, whether it is tidally locked, or how much sky something fills.
 For these, EDCS searches for systems that might have it, then checks the full
 system data and keeps only those that do. A search downloads full data for
-the best 60 candidates; if more are left, **Check more** downloads the next
-batch when you ask for it.
+60 candidates, starting with the ones whose search results look most likely
+to pass (a locked moon close to a gas giant, say, rather than an unlocked one
+far out); if more are left, **Check more** downloads the next batch when you
+ask for it.
 
 ### Notable sights
-Rare and striking things are pointed out in the **Notable** column. They
-don't change the score; they're there to tell you what makes a system special.
-Every notable sight is also a must-have, so you can search for it.
+Rare and striking things are pointed out in the **Notable** column, which
+starts with how many kinds of sight a system has. Click the heading to sort by
+that, and hover a cell to see every sight with its bodies. They don't change
+the score; they're there to tell you what makes a system special. Every
+notable sight is also a must-have, so you can search for it.
+
+Sights marked **(WIP)** are worked out from the data but haven't been checked
+in game yet, so treat them as likely rather than certain. Checked so far: a
+planet fixed in the sky, pink water worlds, and the sky inside a nebula's
+region.
 
 - **Pink water worlds:** a water world with a thick atmosphere, lit by a
   brown dwarf.
@@ -149,7 +158,7 @@ particular kind of colony, not just general value:
 | High population | An Earth-like or water world for a big Tier 3 port |
 | Tourism | Black holes, neutron stars, white dwarfs and showpiece worlds |
 | Exobiology / science | Landable worlds rich in biological signals |
-| Scenic home base | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Also the sky behind the system: inside or just outside a nebula's region (Pleiades, Witch Head, the Snake and Pipe dark clouds and about 50 more), near the galactic core, or far above the galactic plane. Passes from about a 30° planet fixed in the sky, or from well inside a nebula's region; the system's other sights add to the score |
+| Scenic home base (WIP) | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Also the sky behind the system: inside or just outside a nebula's region (Pleiades, Witch Head, the Snake and Pipe dark clouds and about 50 more), near the galactic core, or far above the galactic plane. Passes from about a 30° planet fixed in the sky, or from well inside a nebula's region; the system's other sights add to the score |
 
 Each system gets a fit score out of 100 and a clear pass or fail on what the
 purpose really needs. The detail panel shows which body would do which job,

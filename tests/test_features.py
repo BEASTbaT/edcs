@@ -88,7 +88,26 @@ class NotableTest(unittest.TestCase):
         self.assertEqual(features.notable_text([]), "—")
         self.assertEqual(features.notable_text([("Ringed landable", ["1", "2"]),
                                                 ("Black lava world", ["3"])]),
-                         "2× Ringed landable, Black lava world")
+                         "2 · 2× Ringed landable, Black lava world")
+        self.assertEqual(features.notable_lines([("Ringed landable", ["1", "2"])]),
+                         ["Ringed landable: 1, 2"])
+
+    def test_likely_ratings(self):
+        gg = {"type": "Planet", "subtype": "Class I gas giant"}
+        close = {"parents": [gg], "semi_major_axis": 150000 / features.AU_KM,
+                 "radius": 1000, "is_rotational_period_tidally_locked": True}
+        self.assertEqual(features._likely_fixed(close), 1.0)
+        self.assertEqual(features._likely_fixed({**close, "is_rotational_period_tidally_locked": False}), 0.0)
+        far = {**close, "semi_major_axis": 2_000_000 / features.AU_KM}
+        self.assertLess(features._likely_fixed(far), 0.1)
+        self.assertEqual(features._likely_nested({"parents": [gg, gg, gg]}), 1.0)
+        self.assertEqual(features._likely_nested({"parents": [gg, {"type": "Star"}]}), 0.0)
+
+    def test_unchecked_sights_say_wip(self):
+        self.assertTrue(features.PICKS["rings_above"].label.endswith("(WIP)"))
+        self.assertTrue(features.PICKS["rings_above"].sight.endswith("(WIP)"))
+        self.assertFalse(features.PICKS["fixed_planet"].label.endswith("(WIP)"))
+        self.assertFalse(features.PICKS["pink_ww"].sight.endswith("(WIP)"))
 
 
 KM = 1 / features.AU_KM     # semiMajorAxis is in AU; ring radii are in metres
@@ -148,18 +167,18 @@ class SkySightTest(unittest.TestCase):
     def test_sights(self):
         found = dict(features.notable(SYS, SKY))
         self.assertEqual(found["Huge planet fixed in the sky"], ["1 a (56°)"])
-        self.assertEqual(found["Moon inside its planet's rings"], ["1 a"])
-        self.assertEqual(found["Rings seen from above"], ["1 b"])   # 150° folds to 30°
+        self.assertEqual(found["Moon inside its planet's rings (WIP)"], ["1 a"])
+        self.assertEqual(found["Rings seen from above (WIP)"], ["1 b"])   # 150° folds to 30°
         self.assertEqual(found["Earth-like moon"], ["1 c"])
         self.assertEqual(found["Moon of a moon of a moon"], ["1 a a a"])
         self.assertEqual(found["Ringed water world"], ["2"])
-        self.assertEqual(found["Water world in the sky"], ["2 a (6.9°)"])
-        self.assertEqual(found["Binary partner fills the sky"], ["3 (39°)", "4 (39°)"])
-        self.assertEqual(found["Huge star in the sky"], ["5 (44°)"])
-        self.assertEqual(found["Landable that skims its star"], ["6"])
+        self.assertEqual(found["Water world in the sky (WIP)"], ["2 a (6.9°)"])
+        self.assertEqual(found["Binary partner fills the sky (WIP)"], ["3 (39°)", "4 (39°)"])
+        self.assertEqual(found["Huge star in the sky (WIP)"], ["5 (44°)"])
+        self.assertEqual(found["Landable that skims its star (WIP)"], ["6"])
         self.assertEqual(found["Ringed star"], ["B"])               # not the brown dwarf
         self.assertEqual(found["Brain trees"], ["7"])
-        for absent in ("Earth-like world in the sky", "Ringed Earth-like world",
+        for absent in ("Earth-like world in the sky (WIP)", "Ringed Earth-like world",
                        "Crystalline shards", "Anemones"):
             self.assertNotIn(absent, found)
 
@@ -167,7 +186,7 @@ class SkySightTest(unittest.TestCase):
         found = dict(features.notable(SYS, SKY))
         # 1 b is close but not tidally locked; 1 a orbits in the ring plane.
         self.assertNotIn("1 b", " ".join(found["Huge planet fixed in the sky"]))
-        self.assertNotIn("1 a", found["Rings seen from above"])
+        self.assertNotIn("1 a", found["Rings seen from above (WIP)"])
 
     def test_pink_water_world(self):
         def ww(body_id, parents, atmo="Thick Argon-rich"):
@@ -212,7 +231,7 @@ class OddSightTest(unittest.TestCase):
         found = dict(features.notable(SYS, ODD))
         self.assertEqual(found["Tiny landable"], ["1"])
         self.assertEqual(found["Fast-spinning landable"], ["1"])
-        self.assertEqual(found["Landable orbiting an exotic star"], ["1 (neutron star)", "6 (neutron star)"])
+        self.assertEqual(found["Landable orbiting an exotic star (WIP)"], ["1 (neutron star)", "6 (neutron star)"])
         self.assertEqual(found["Three or more Earth-like worlds"], ["2", "3", "4"])
         self.assertEqual(found["You arrive at a planet"], ["4"])
         self.assertEqual(found["Terraformable metal-rich body"], ["5"])
@@ -297,11 +316,25 @@ def fake_bodies(table):
         size = spansh.BODY_PAGE
         chunk = rows[page_no * size:(page_no + 1) * size]
         return {"count": len(rows),
-                "results": [{"system_name": s, "name": f"{s} {b}"} for s, b in chunk]}
+                "results": [{"system_name": r[0], "name": f"{r[0]} {r[1]}",
+                             **(r[2] if len(r) > 2 else {})} for r in chunk]}
     return page, calls
 
 
 class SystemsWithTest(unittest.TestCase):
+    def test_evidence_counts_likely_bodies(self):
+        gg = {"type": "Planet", "subtype": "Class I gas giant"}
+        locked = {"parents": [gg], "semi_major_axis": 150000 / features.AU_KM,
+                  "radius": 1000, "is_rotational_period_tidally_locked": True}
+        page, _calls = fake_bodies({"fixed_planet": [
+            ("Alpha", "1 a", locked), ("Alpha", "1 b", locked),
+            ("Beta", "2 a", {**locked, "is_rotational_period_tidally_locked": False})]})
+        with mock.patch.object(spansh, "_body_page", page):
+            r = spansh.systems_with(["fixed_planet"], "Sol", 50)
+        self.assertEqual(set(r.systems), {"Alpha", "Beta"})
+        self.assertEqual(r.evidence.get("Alpha"), 2.0)
+        self.assertEqual(r.evidence.get("Beta", 0.0), 0.0)
+
     def test_intersection_and_rarest_first(self):
         table = {
             "metallic": [("Alpha", "1"), ("Beta", "2")],
@@ -348,7 +381,7 @@ class SystemsWithTest(unittest.TestCase):
             r = spansh.systems_with(["inside_rings"], "Ref", 100)
         self.assertEqual(set(r.systems), {"Alpha"})
         self.assertEqual(r.found("Alpha", ["inside_rings"]),
-                         [("Moon orbiting inside its planet's rings", ["1 a"])])
+                         [("Moon orbiting inside its planet's rings (WIP)", ["1 a"])])
 
 
 class SystemsSearchPickTest(unittest.TestCase):

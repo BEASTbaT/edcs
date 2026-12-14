@@ -82,7 +82,7 @@ COLUMNS = {
 BRIDGE_ONLY_COLUMNS = ("bridges", "route")
 PURPOSE_ONLY_COLUMNS = ("meta", "fit")
 TARGET_HIDDEN_COLUMNS = ("distance",)   # distance from itself is always 0
-NUMERIC_COLUMNS = ("score", "distance", "meta", "bodies", "landable", "bio",
+NUMERIC_COLUMNS = ("score", "distance", "meta", "bodies", "landable", "bio", "notable",
                    "median_ls", "claim", "bridges")
 ASCENDING_FIRST = ("bridges", "distance")  # fewest / nearest first reads better
 
@@ -429,6 +429,11 @@ class App(tk.Tk):
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
         self.tree.bind("<Control-c>", lambda _e: self._copy_name())
         self.tree.bind("<F5>", lambda _e: self.refresh_selected())
+        # Hovering a Notable cell lists every sight with its bodies.
+        self._tip: tk.Toplevel | None = None
+        self._tip_row = ""
+        self.tree.bind("<Motion>", self._on_tree_motion)
+        self.tree.bind("<Leave>", lambda _e: self._hide_tip())
         panes.add(results, weight=3)
 
         # --- details
@@ -875,6 +880,10 @@ class App(tk.Tk):
             # Preliminary ranking from search data decides who gets a full dump;
             # with a purpose, rank by the body types that purpose needs.
             prelim = sorted(hits, key=lambda h: -purposes.prelim_rank(purpose, h))
+            if picked and picked.evidence and features.confirmed_picks(picks):
+                # Must-haves a full record confirms: the systems whose search
+                # results look most likely to pass go first (ties keep the rank).
+                prelim.sort(key=lambda h: -picked.evidence.get(h.get("name", ""), 0.0))
             limit = PURPOSE_DETAIL_LIMIT if use_purpose else DETAIL_FETCH_LIMIT
             detail_ids = [h["id64"] for h in prelim[:limit]]
             q.put(("phase", "dumps", len(detail_ids)))
@@ -1493,6 +1502,41 @@ class App(tk.Tk):
             parts.append(f"best {max(scores):.1f}")
         self.summary_var.set("  ·  ".join(parts))
 
+    # ----------------------------------------------------------- hover text --
+    def _column_at(self, x: int) -> str:
+        col = self.tree.identify_column(x)      # "#3": third displayed column
+        shown = list(self.tree["displaycolumns"])
+        if not shown or shown == ["#all"]:
+            shown = list(COLUMNS)
+        try:
+            return shown[int(col.lstrip("#")) - 1]
+        except (ValueError, IndexError):
+            return ""
+
+    def _on_tree_motion(self, event) -> None:
+        row = self.tree.identify_row(event.y)
+        s = self.results.get(row) if row else None
+        if not (s and s.detailed and s.notable and self._column_at(event.x) == "notable"):
+            self._hide_tip()
+            return
+        if row == self._tip_row and self._tip is not None:
+            self._tip.geometry(f"+{event.x_root + 16}+{event.y_root + 14}")
+            return
+        self._hide_tip()
+        tip = tk.Toplevel(self)
+        tip.wm_overrideredirect(True)
+        tip.configure(background=theme.BORDER)
+        tk.Label(tip, text="\n".join(features.notable_lines(s.notable)), justify="left",
+                 background=theme.SURFACE, foreground=theme.TEXT, font=self.fonts.small,
+                 padx=8, pady=6).pack(padx=1, pady=1)
+        tip.geometry(f"+{event.x_root + 16}+{event.y_root + 14}")
+        self._tip, self._tip_row = tip, row
+
+    def _hide_tip(self) -> None:
+        if self._tip is not None:
+            self._tip.destroy()
+        self._tip, self._tip_row = None, ""
+
     # -------------------------------------------------------------- sorting --
     def _on_heading(self, key: str) -> None:
         prev_key, prev_desc = self._sort_state
@@ -1514,6 +1558,9 @@ class App(tk.Tk):
             return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
         if key == "name":
             return raw.removeprefix(FLAG_MARK).removeprefix(RAVEN_MARK).lower()
+        if key == "notable":  # "3 · ..." -> 3 kinds of sight; "—" none; "?" unknown
+            m = re.match(r"(\d+)", raw)
+            return float(m.group(1)) if m else (0.0 if raw == "—" else float("-inf"))
         if key in NUMERIC_COLUMNS:
             try:
                 return float(raw.lstrip("≤~").replace(",", ""))

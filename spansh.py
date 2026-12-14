@@ -159,6 +159,9 @@ class PickResult:
         # system name -> body search (features.body_searches) -> body names
         self.systems: dict[str, dict[str, list[str]]] = {}
         self.capped: list[str] = []   # picks cut to the nearest BODY_SCAN_CAP bodies
+        # system name -> how many likely matches its candidate bodies add up
+        # to (features: "likely matches"), for picks a full record confirms
+        self.evidence: dict[str, float] = {}
 
     def found(self, system: str, picks: list[str]) -> list[tuple[str, list[str]]]:
         got = self.systems.get(system) or {}
@@ -168,8 +171,8 @@ class PickResult:
 
 
 def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
-    """One page of a Spansh body search, slimmed to what EDCS reads: the
-    count and each body's name and system. Served from the disk cache
+    """One page of a Spansh body search, slimmed to what EDCS reads (the
+    count, and per body _slim's fields). Served from the disk cache
     (dumpcache.get_search) for a day."""
     payload = {
         "filters": {**filters, "distance": {"min": "0", "max": str(radius)}},
@@ -178,7 +181,8 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
         "page": page,
         "reference_system": reference,
     }
-    cached = dumpcache.get_search(payload)
+    key = {**payload, "slim": SLIM_VERSION}
+    cached = dumpcache.get_search(key)
     if cached is not None:
         return cached
     _throttled_wait()
@@ -189,11 +193,27 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
     data = resp.json()
     if "error" in data:
         raise SpanshError(f"Spansh body search error: {data['error']}")
-    slim = {"count": data.get("count", 0),
-            "results": [{"name": b.get("name", "?"), "system_name": b.get("system_name", "")}
-                        for b in data.get("results") or []]}
-    dumpcache.put_search(payload, slim)
+    slim = {"count": data.get("count", 0), "results": [_slim(b) for b in data.get("results") or []]}
+    dumpcache.put_search(key, slim)
     return slim
+
+
+# What EDCS keeps of each body-search result: names, and what features'
+# ``likely`` ratings read. Bump SLIM_VERSION when this changes, so pages
+# cached in the old shape aren't used.
+SLIM_VERSION = 2
+_SLIM_FIELDS = ("semi_major_axis", "radius", "is_rotational_period_tidally_locked",
+                "orbital_inclination")
+
+
+def _slim(b: dict) -> dict:
+    out = {"name": b.get("name", "?"), "system_name": b.get("system_name", "")}
+    out.update({k: b[k] for k in _SLIM_FIELDS if b.get(k) is not None})
+    parents = [{k: p[k] for k in ("type", "subtype") if k in p}
+               for p in b.get("parents") or [] if isinstance(p, dict)]
+    if parents:
+        out["parents"] = parents
+    return out
 
 
 # Special surface sites: crashed and wrecked ships, abandoned bases, Thargoid
@@ -243,7 +263,10 @@ def systems_with(picks: list[str], reference: str, radius: float,
     body search takes a list of system names), unless paging through it
     whole is cheaper. ``progress(done, total)`` counts requests."""
     result = PickResult()
-    units = {unit: (filters, need) for unit, _key, filters, need in features.body_searches(picks)}
+    searches = features.body_searches(picks)
+    units = {unit: (filters, need) for unit, _key, filters, need in searches}
+    rate = {unit: features.PICKS[key].likely for unit, key, _f, _n in searches
+            if features.PICKS[key].confirm and features.PICKS[key].likely}
     if not units:
         return result
 
@@ -259,9 +282,16 @@ def systems_with(picks: list[str], reference: str, radius: float,
         if progress:
             progress(done, max(expected, done))
 
-    def collect(data: dict, into: dict[str, list[str]]) -> None:
+    seen: set[tuple[str, str]] = set()
+
+    def collect(data: dict, into: dict[str, list[str]], unit: str) -> None:
+        likely = rate.get(unit)
         for body in data.get("results", []):
-            into.setdefault(body["system_name"], []).append(body.get("name", "?"))
+            system, name = body["system_name"], body.get("name", "?")
+            into.setdefault(system, []).append(name)
+            if likely and (unit, name) not in seen:
+                seen.add((unit, name))
+                result.evidence[system] = result.evidence.get(system, 0.0) + likely(body)
 
     def enough(found: dict[str, list[str]], unit: str) -> dict[str, list[str]]:
         need = units[unit][1]
@@ -280,12 +310,12 @@ def systems_with(picks: list[str], reference: str, radius: float,
     count = first[lead].get("count", 0)
     expected += _pages(count) - 1
     found: dict[str, list[str]] = {}
-    collect(first[lead], found)
+    collect(first[lead], found, lead)
     for page in range(1, _pages(count)):
         if cancelled():
             return result
         data = _body_page(units[lead][0], reference, radius, page)
-        collect(data, found)
+        collect(data, found, lead)
         tick()
         if not data.get("results"):
             break
@@ -302,11 +332,11 @@ def systems_with(picks: list[str], reference: str, radius: float,
         matched: dict[str, list[str]] = {}
         if count <= BODY_SCAN_CAP and _pages(count) - 1 <= chunks:
             expected += _pages(count) - 1
-            collect(first[unit], matched)
+            collect(first[unit], matched, unit)
             for page in range(1, _pages(count)):
                 if cancelled():
                     return result
-                collect(_body_page(filters, reference, radius, page), matched)
+                collect(_body_page(filters, reference, radius, page), matched, unit)
                 tick()
         else:
             expected += chunks
@@ -318,7 +348,7 @@ def systems_with(picks: list[str], reference: str, radius: float,
                 page = 0
                 while True:
                     data = _body_page(chunk, reference, radius, page)
-                    collect(data, matched)
+                    collect(data, matched, unit)
                     tick()
                     if (page + 1) * BODY_PAGE >= data.get("count", 0) or not data.get("results"):
                         break

@@ -858,7 +858,7 @@ PURPOSES: dict[str, Purpose] = {p.key: p for p in (
             "Scientific Hubs.",
             eval_exobiology,
             lambda t: _count(t, "hmc", "rb", "ib", "ri", "mrb")),
-    Purpose("scenic", "Scenic home base",
+    Purpose("scenic", f"Scenic home base {features.WIP}",
             "A landable port site with a view: a planet filling the sky, rings seen "
             "from inside or above, a huge or exotic star, an Earth-like world overhead. "
             "Other sights in the system count too.",
