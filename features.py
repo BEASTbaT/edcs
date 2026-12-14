@@ -139,6 +139,7 @@ RING_VIEW_TILT_DEG = 10.0  # orbit tilted this far from the rings shows their fa
 SUN_GRAZE_RADII = 10.0     # closest approach within this many star radii
 TOUCHING_STARS = 1.0       # gap between two stars at most this many times their radii
 TINY_LANDABLE_KM = 190.0
+FIXED_VIEW_DEG = 5.0       # below this a locked planet is a dot, not a fixed view
 FAST_SPIN_DAYS = 0.11      # about 2.6 hours
 
 
@@ -323,6 +324,74 @@ def _ringed(*subtypes: str) -> Callable[[dict, _System], bool]:
 def _any_sight(b: dict, ctx: _System) -> bool:
     return any(p.match(b, ctx) for p in PICKS.values()
                if p.sight and p.min_count == 1)
+
+
+# --------------------------------------------------- views from a surface --
+@dataclass(frozen=True)
+class View:
+    """Something seen from a landable body's surface. ``kind`` is one of
+    planet, partner, star, exotic, inside_rings, rings_above, own_rings,
+    air, life, skims; ``what`` is the subtype (or kind of star) seen."""
+    kind: str
+    text: str
+    what: str = ""
+    deg: float = 0.0
+    fixed: bool = False
+
+
+def _star_name(star: dict) -> str:
+    return star.get("spectralClass") or _sub(star).split(" (")[0]
+
+
+def surface_views(b: dict, ctx: _System) -> list[View]:
+    """What a landable body's surface looks out on, from the same tests as
+    the sights: the planet it orbits or its binary partner and how much sky
+    it fills, a nearby star, rings, its own air, life. Empty for bodies
+    that aren't landable."""
+    if not _landable(b):
+        return []
+    out = []
+    locked = bool(b.get("rotationalPeriodTidallyLocked"))
+    sky = _parent_sky(b, ctx)
+    if sky and sky[1] >= SKY_WORLD_DEG:
+        p, deg = sky
+        out.append(View("planet", f"{_sub(p) or 'planet'} fills {_deg(deg)}"
+                        + (", fixed in the sky" if locked and deg >= FIXED_VIEW_DEG else ""),
+                        _sub(p), deg, locked))
+        if _pink_water_world(p, ctx):
+            out.append(View("pink", "the water world is pink", _sub(p), deg))
+    other = b.get("type") == "Planet" and ctx.partner(b)
+    if other and other.get("radius") and b.get("semiMajorAxis") and other.get("semiMajorAxis"):
+        deg = _angle(other["radius"], (b["semiMajorAxis"] + other["semiMajorAxis"]) * AU_KM,
+                     b.get("radius") or 0)
+        if deg >= SKY_WORLD_DEG:
+            out.append(View("partner", f"binary partner ({_sub(other) or 'planet'}) "
+                            f"fills {_deg(deg)}"
+                            + (", fixed in the sky" if locked and deg >= FIXED_VIEW_DEG else ""),
+                            _sub(other), deg, locked))
+    star, sma = ctx.parent(b, "Star"), b.get("semiMajorAxis")
+    if star and sma and star.get("solarRadius"):
+        deg = _angle(star["solarRadius"] * SUN_RADIUS_KM, sma * AU_KM, b.get("radius") or 0)
+        if deg >= 2:
+            out.append(View("star", f"{_star_name(star)} star fills {_deg(deg)}",
+                            _sub(star), deg))
+    exotic = _exotic_host(b, ctx)
+    if exotic:
+        out.append(View("exotic", f"orbits a {exotic}", exotic))
+    if _inside_rings(b, ctx):
+        out.append(View("inside_rings", "orbits inside its planet's rings"))
+    elif _rings_from_above(b, ctx):
+        out.append(View("rings_above", "sees its planet's rings from above"))
+    if _ring_types(b):
+        out.append(View("own_rings", "its own rings arc across the sky"))
+    if _atmo(b):
+        out.append(View("air", f"{_atmo(b).lower()} atmosphere", _atmo(b)))
+    if _skims_star(b, ctx):
+        out.append(View("skims", "its orbit dives close to its star"))
+    bio = ((b.get("signals") or {}).get("signals") or {})
+    if any("Biological" in k for k in bio):
+        out.append(View("life", "life on the surface"))
+    return out
 
 
 # ---------------------------------------------------------------- picks --

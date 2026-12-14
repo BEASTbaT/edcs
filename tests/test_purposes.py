@@ -377,5 +377,55 @@ class PurposeTest(unittest.TestCase):
             self.assertTrue(0 <= f.score <= 100, key)
 
 
+AU = 149_597_870.7
+
+
+def moon_of(num, parent, parent_radius, deg, *, tidal=True, radius=1000.0, **kw):
+    """A landable moon at the distance where its planet fills ``deg``."""
+    import math
+    gap = parent_radius / math.sin(math.radians(deg / 2))
+    b = planet(num, kw.pop("sub", "Icy body"), [{"Planet": parent}, {"Star": 0}],
+               landable=True, tidal=tidal, radius=radius, **kw)
+    b["semiMajorAxis"] = (gap + radius) / AU
+    return b
+
+
+class ScenicTest(unittest.TestCase):
+    def fit(self, *bodies):
+        return purposes.PURPOSES["scenic"].evaluate(model(*bodies))
+
+    def test_planet_fixed_in_the_sky_fits(self):
+        gg = planet(1, "Class I gas giant", ON_STAR, radius=70000)
+        f = self.fit(gg, moon_of(2, 1, 70000, 50))
+        self.assertTrue(f.fits)
+        self.assertIn("fills 50°, fixed in the sky", f.roles[0][1])
+        self.assertTrue(f.roles[0][0].startswith("2 "))
+        self.assertFalse(f.notes)
+
+    def test_earth_like_world_counts_more(self):
+        elw = planet(1, "Earth-like world", ON_STAR, radius=6371)
+        rocky = planet(1, "Rocky body", ON_STAR, radius=6371)
+        self.assertTrue(self.fit(elw, moon_of(2, 1, 6371, 10)).fits)
+        self.assertFalse(self.fit(rocky, moon_of(2, 1, 6371, 10)).fits)
+
+    def test_small_planet_is_not_called_fixed(self):
+        gg = planet(1, "Class I gas giant", ON_STAR, radius=70000)
+        f = self.fit(gg, moon_of(2, 1, 70000, 2))
+        self.assertNotIn("fixed", f.roles[0][1])
+        self.assertFalse(f.fits)
+
+    def test_unlocked_moon_gets_a_note(self):
+        gg = planet(1, "Class I gas giant", ON_STAR, radius=70000)
+        f = self.fit(gg, moon_of(2, 1, 70000, 40, tidal=False))
+        self.assertTrue(f.fits)
+        self.assertTrue(any("rises and sets" in n for n in f.notes))
+
+    def test_needs_a_port_site_with_a_view(self):
+        self.assertFalse(self.fit(planet(1, "Rocky body", ON_STAR, landable=True)).fits)
+        gg = planet(1, "Class I gas giant", ON_STAR, radius=70000)
+        heavy = moon_of(2, 1, 70000, 50, gravity=3.0)     # no ground slots
+        self.assertFalse(self.fit(gg, heavy).fits)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -149,6 +149,7 @@ particular kind of colony, not just general value:
 | High population | An Earth-like or water world for a big Tier 3 port |
 | Tourism | Black holes, neutron stars, white dwarfs and showpiece worlds |
 | Exobiology / science | Landable worlds rich in biological signals |
+| Scenic home base | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Passes from about a 30° planet fixed in the sky; the system's other sights add to the score |
 
 Each system gets a fit score out of 100 and a clear pass or fail on what the
 purpose really needs. The detail panel shows which body would do which job,

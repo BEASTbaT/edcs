@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import economy
+import features
 from economy import Body, SystemModel
 
 STARISH = economy.STARISH
@@ -718,6 +719,75 @@ def eval_exobiology(m: SystemModel) -> PurposeFit:
     return fit
 
 
+# ------------------------------------------------------ scenic home base --
+# A landable body for your main port with the best view from its surface,
+# using the same geometry as the sights (features.surface_views). Points per
+# thing seen; a planet, binary partner or star scores by how much sky it
+# fills. Galaxy-wide rarity sets the order: rings seen from inside or above
+# and stellar remnants are rarer than a big gas giant overhead.
+SCENIC_POINTS = {"inside_rings": 20, "rings_above": 15, "own_rings": 10, "pink": 10,
+                 "skims": 5, "life": 4}
+SCENIC_WORLDS = {"Earth-like world": 15, "Water world": 10, "Ammonia world": 10}
+SCENIC_EXOTIC = {"black hole": 15, "neutron star": 10, "white dwarf": 8}
+SCENIC_FIXED = 5         # a planet that never moves in the sky
+SCENIC_GOOD = 20.0       # a view score this high is worth building at (a 30° locked planet)
+SCENIC_BEST = 45.0       # view score that earns full marks for the best site
+
+
+def _view_points(v: features.View) -> float:
+    if v.kind in ("planet", "partner"):
+        pts = min(v.deg, 60.0) / 60.0 * 30 + SCENIC_WORLDS.get(v.what, 0)
+        return pts + (SCENIC_FIXED if v.fixed and v.deg >= features.FIXED_VIEW_DEG else 0)
+    if v.kind == "star":
+        return min(v.deg, 40.0) / 40.0 * 20
+    if v.kind == "exotic":
+        return SCENIC_EXOTIC.get(v.what, 0)
+    if v.kind == "air":
+        return 8 if v.what in features.OXYGEN_OR_WATER else 4
+    return SCENIC_POINTS.get(v.kind, 0)
+
+
+def scenic_site(m: SystemModel, b: Body, views: list[features.View]) -> tuple[float, str]:
+    """(view score including reach, what can be seen) for a port on ``b``."""
+    pts = sum(_view_points(v) for v in views)
+    return pts * reach(b), "; ".join(v.text for v in views)
+
+
+def eval_scenic(m: SystemModel) -> PurposeFit:
+    fit = PurposeFit("scenic")
+    ctx = features._System(m.raw)
+    rated = []
+    for raw in m.raw:
+        b = m.bynum.get(raw.get("bodyId"))
+        if b is None or slots(b) <= 0:
+            continue
+        views = features.surface_views(raw, ctx)
+        if views:
+            score, text = scenic_site(m, b, views)
+            rated.append((score, text, b, views))
+    rated.sort(key=lambda r: (-r[0], -slots(r[2])))
+    best = rated[0] if rated else None
+    fit.part("best view from a port site", best[0] / SCENIC_BEST * 60 if best else 0, 60)
+    if best:
+        fit.role(m, best[2], f"Home base: {best[1]}")
+        if any(v.kind == "planet" and not v.fixed and v.deg >= features.FIXED_VIEW_DEG
+               for v in best[3]):
+            fit.note(f"{m.short(best[2])} isn't tidally locked, so its planet rises and "
+                     "sets rather than hanging in one place.")
+    if len(rated) > 1:
+        fit.part("second view site", rated[1][0] / SCENIC_BEST * 15, 15)
+        fit.role(m, rated[1][2], f"Second view: {rated[1][1]}")
+    sights = features.notable(m.name, m.raw)
+    fit.part(f"{len(sights)} notable sight{'s' if len(sights) != 1 else ''} in the system",
+             sat(len(sights), 3) * 15, 15)
+    if best:
+        fit.part(f"~{slots(best[2])} ground slots at the home base", slots(best[2]) / 7 * 10, 10)
+    fit.fits = fit.check(bool(best) and best[0] >= SCENIC_GOOD,
+                         "a landable port site with a striking view")
+    fit.summary = (f"{m.short(best[2])}: {best[3][0].text}" if best else "no view site")
+    return fit
+
+
 # ------------------------------------------------------------- registry --
 def _count(types: list[str], *codes: str) -> int:
     return sum(1 for t in types if t in codes)
@@ -772,6 +842,14 @@ PURPOSES: dict[str, Purpose] = {p.key: p for p in (
             "Scientific Hubs.",
             eval_exobiology,
             lambda t: _count(t, "hmc", "rb", "ib", "ri", "mrb")),
+    Purpose("scenic", "Scenic home base",
+            "A landable port site with a view: a planet filling the sky, rings seen "
+            "from inside or above, a huge or exotic star, an Earth-like world overhead. "
+            "Other sights in the system count too.",
+            eval_scenic,
+            lambda t: (min(_count(t, "gg"), 3) * 2 + _count(t, "elw") * 4
+                       + _count(t, "ww", "aw", "bh", "ns") * 3 + _count(t, "wd")
+                       + min(_count(t, "hmc", "rb", "ib", "ri", "mrb"), 6))),
 )}
 
 NONE_KEY = "none"

@@ -113,6 +113,7 @@ class SystemModel:
     name: str
     bodies: list[Body]
     reserve: str = ""        # pristine / major / common / low / depleted / "" unknown
+    raw: list[dict] = field(default_factory=list)   # the record's bodies, as Spansh gives them
 
     def __post_init__(self) -> None:
         self.bynum = {b.num: b for b in self.bodies}
@@ -216,7 +217,8 @@ def build_model(dump: dict) -> SystemModel:
     # reports. Unknown counts as pristine, as Raven does: almost every
     # uncolonised system is pristine.
     reserve = reserves[0] if reserves else "pristine"
-    return SystemModel(name=dump.get("name", ""), bodies=bodies, reserve=reserve)
+    return SystemModel(name=dump.get("name", ""), bodies=bodies, reserve=reserve,
+                       raw=list(dump.get("bodies", [])))
 
 
 def _children(m: SystemModel, parent: Body) -> list[Body]:
