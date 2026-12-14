@@ -27,9 +27,10 @@ Each download is a single file, so there's nothing to install.
 
 EDCS checks for new versions when it starts (you can turn this off under
 **About**). If there is one, an **Update**
-button appears in the top corner. One click downloads it, checks it against
-the release's checksums and restarts into the new version, and your current
-results come back with you.
+button appears in the top corner. Click it to read what's new and choose
+whether to update; updating downloads it, checks it against the release's
+checksums and restarts into the new version, and your current results come
+back with you. The first time the new version starts, it shows what changed.
 
 **Removing EDCS:** delete the exe or AppImage. To remove your settings and
 saved searches too, delete `%APPDATA%\EDCS` on Windows or `~/.config/edcs` on
@@ -300,9 +301,9 @@ game files. It only talks to three services:
   days), and to look up the architect and structures of a system you select
   or refresh. Only that system's ID is sent, and each answer is reused for 12
   hours.
-- **GitHub**, to ask at start-up whether a newer EDCS release exists, and to
-  download it if you choose to update. You can turn the start-up check off
-  under **About**. See GitHub's
+- **GitHub**, to ask at start-up whether a newer EDCS release exists, to
+  download it if you choose to update, and once after an update to fetch
+  what's new in it. You can turn these off under **About**. See GitHub's
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 Like any website, each sees your IP address and EDCS's version number. Links to

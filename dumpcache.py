@@ -52,6 +52,7 @@ TRIM_TO_BYTES = 40 * 1024 * 1024
 _lock = threading.Lock()
 _conn: sqlite3.Connection | None = None
 _total = 0          # bytes of compressed data stored, kept in step with the table
+_broken = False     # the cache couldn't be opened; don't keep trying
 
 
 def cache_dir() -> str:
@@ -70,25 +71,41 @@ def db_path() -> str:
     return os.path.join(cache_dir(), "systems.sqlite")
 
 
+def _open(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
+    try:
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS records (id64 INTEGER PRIMARY KEY, "
+                     "fetched_at REAL NOT NULL, used_at REAL NOT NULL, "
+                     "data BLOB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS searches (key TEXT PRIMARY KEY, "
+                     "fetched_at REAL NOT NULL, data BLOB NOT NULL)")
+        conn.commit()
+        return conn
+    except sqlite3.Error:
+        conn.close()
+        raise
+
+
 def _db() -> sqlite3.Connection | None:
-    """The shared connection, opened on first use. None if the cache can't
-    be opened; EDCS then simply works without it."""
-    global _conn, _total
-    if _conn is None:
+    """The shared connection, opened on first use. A damaged cache file is
+    replaced with an empty one (it only holds copies). None if the cache
+    still can't be opened; EDCS then works without it, and doesn't try again
+    until restarted."""
+    global _conn, _total, _broken
+    if _conn is None and not _broken:
+        path = db_path()
         try:
-            conn = sqlite3.connect(db_path(), check_same_thread=False, timeout=10)
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("CREATE TABLE IF NOT EXISTS records (id64 INTEGER PRIMARY KEY, "
-                         "fetched_at REAL NOT NULL, used_at REAL NOT NULL, "
-                         "data BLOB NOT NULL)")
-            conn.execute("CREATE TABLE IF NOT EXISTS searches (key TEXT PRIMARY KEY, "
-                         "fetched_at REAL NOT NULL, data BLOB NOT NULL)")
-            conn.commit()
+            try:
+                conn = _open(path)
+            except sqlite3.DatabaseError:
+                os.remove(path)          # not a database (any more): start afresh
+                conn = _open(path)
             _total = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) "
                                   "FROM records").fetchone()[0]
             _conn = conn
-        except sqlite3.Error:
-            return None
+        except (sqlite3.Error, OSError):
+            _broken = True
     return _conn
 
 
@@ -226,7 +243,7 @@ def tidy(now: float | None = None) -> None:
 
 
 def stats() -> tuple[int, int]:
-    """(number of systems, bytes on disk)."""
+    """(number of systems, bytes on disk, search pages included)."""
     with _lock:
         db = _db()
         if db is None:
@@ -240,6 +257,20 @@ def stats() -> tuple[int, int]:
     except OSError:
         size = 0
     return count, size
+
+
+def search_pages(now: float | None = None) -> int:
+    """How many unexpired body-search pages are stored."""
+    now = time.time() if now is None else now
+    with _lock:
+        db = _db()
+        if db is None:
+            return 0
+        try:
+            return db.execute("SELECT COUNT(*) FROM searches WHERE fetched_at > ?",
+                              (now - SEARCH_MAX_AGE_S,)).fetchone()[0]
+        except sqlite3.Error:
+            return 0
 
 
 def clear() -> None:
@@ -260,8 +291,8 @@ def clear() -> None:
 
 def close() -> None:
     """For tests: forget the open connection."""
-    global _conn, _total
+    global _conn, _total, _broken
     with _lock:
         if _conn is not None:
             _conn.close()
-        _conn, _total = None, 0
+        _conn, _total, _broken = None, 0, False

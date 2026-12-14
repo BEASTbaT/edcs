@@ -90,6 +90,24 @@ def release_notes(body: str) -> str:
     return body.split(FOOTER_MARKER, 1)[0].strip()
 
 
+def notes_for(ver: str) -> str | None:
+    """The release notes of version ``ver``, for "What's new" after an
+    update; None if GitHub has no such release. Raises on network trouble."""
+    resp = requests.get(f"https://api.github.com/repos/{version.RELEASES_REPO}"
+                        f"/releases/tags/v{ver}", timeout=TIMEOUT,
+                        headers={"Accept": "application/vnd.github+json",
+                                 "User-Agent": f"{version.APP_NAME}/{version.VERSION}"})
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    return release_notes(resp.json().get("body") or "")
+
+
+def just_updated(previous: str) -> bool:
+    """Whether this build is newer than the one that last ran."""
+    return bool(previous) and is_newer(version.VERSION, previous)
+
+
 def check() -> Release | None:
     """The latest release if it is newer than this build, else None.
     Raises on network trouble; callers treat that as 'no update'."""

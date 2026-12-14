@@ -7,6 +7,7 @@ Run from the project root:  python3 -m unittest discover tests
 
 import os
 import random
+import sqlite3
 import sys
 import tempfile
 import time
@@ -75,12 +76,19 @@ class DumpCacheTest(unittest.TestCase):
         dumpcache.tidy(now=1000.0 + 15 * DAY)
         self.assertEqual(dumpcache.stats()[0], 1)
 
-    def test_damaged_file_means_no_cache(self):
+    def test_damaged_file_is_replaced(self):
         with open(dumpcache.db_path(), "wb") as fh:
             fh.write(b"not a database at all" * 100)
         self.assertIsNone(dumpcache.get(1))
-        dumpcache.put(1, record(1))        # must not raise
-        self.assertEqual(dumpcache.stats()[0], 0)
+        dumpcache.put(1, record(1))
+        self.assertEqual(dumpcache.get(1), record(1))
+
+    def test_unusable_cache_is_left_alone(self):
+        with mock.patch.object(dumpcache, "_open", side_effect=sqlite3.OperationalError):
+            self.assertIsNone(dumpcache.get(1))
+            dumpcache.put(1, record(1))        # must not raise
+            self.assertEqual(dumpcache.stats()[0], 0)
+            self.assertEqual(dumpcache._open.call_count, 1)   # tried once, not per call
 
     def test_spansh_uses_cache_and_refresh_bypasses_it(self):
         resp = mock.Mock(status_code=200)
@@ -120,6 +128,8 @@ class DumpCacheTest(unittest.TestCase):
         self.assertIsNone(dumpcache.get_search(same, now=1000.0 + DAY))
         self.assertIsNone(dumpcache.get_search({**payload, "page": 1}, now=1000.0))
         # Storing a new page drops the expired ones; clearing drops all.
+        self.assertEqual(dumpcache.search_pages(now=1000.0), 1)
+        self.assertEqual(dumpcache.search_pages(now=1000.0 + DAY), 0)
         dumpcache.put_search({**payload, "page": 1}, page, now=1000.0 + 2 * DAY)
         rows = dumpcache._db().execute("SELECT COUNT(*) FROM searches").fetchone()[0]
         self.assertEqual(rows, 1)

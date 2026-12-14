@@ -33,6 +33,7 @@ import dumpcache
 import eta
 import features
 import neterrors
+import notesview
 import purposes
 import raven
 import scoring
@@ -45,6 +46,7 @@ from loading import LoadingCard
 from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
+LIKELY_EVIDENCE = 0.3    # features "likely" total that counts a candidate as likely
 PURPOSE_DETAIL_LIMIT = 100  # ...when a purpose is chosen (fit needs full data)
 ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
 ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
@@ -80,6 +82,7 @@ COLUMNS = {
     "route": ("BRIDGE ROUTE", 260, "w"),
 }
 BRIDGE_ONLY_COLUMNS = ("bridges", "route")
+TIP_COLUMNS = ("name", "fit", "rings", "hv", "anomaly", "star", "claim", "route")
 PURPOSE_ONLY_COLUMNS = ("meta", "fit")
 TARGET_HIDDEN_COLUMNS = ("distance",)   # distance from itself is always 0
 NUMERIC_COLUMNS = ("score", "distance", "meta", "bodies", "landable", "bio", "notable",
@@ -160,6 +163,7 @@ class App(tk.Tk):
         self.prefs = state.load_prefs()
         if self.prefs["check_updates"]:
             threading.Thread(target=self._check_for_update, daemon=True).start()
+        self._whats_new_check()
         threading.Thread(target=self._refresh_raven, daemon=True).start()
         threading.Thread(target=dumpcache.tidy, daemon=True).start()
 
@@ -429,9 +433,10 @@ class App(tk.Tk):
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
         self.tree.bind("<Control-c>", lambda _e: self._copy_name())
         self.tree.bind("<F5>", lambda _e: self.refresh_selected())
-        # Hovering a Notable cell lists every sight with its bodies.
+        # Hovering a Notable cell lists every sight with its bodies; hovering
+        # a cut-off cell in a long-text column shows all of it.
         self._tip: tk.Toplevel | None = None
-        self._tip_row = ""
+        self._tip_row: tuple[str, str] | None = None
         self.tree.bind("<Motion>", self._on_tree_motion)
         self.tree.bind("<Leave>", lambda _e: self._hide_tip())
         panes.add(results, weight=3)
@@ -733,8 +738,14 @@ class App(tk.Tk):
         if more and more["hits"]:
             total = len(more["hits"])
             n = min(total, DETAIL_FETCH_LIMIT)
-            self.more_btn.configure(text=f"Check {n} more" if n == total
-                                    else f"Check {n} more of {total}")
+            text = f"Check {n} more" if n == total else f"Check {n} more of {total}"
+            likely = more.get("likely")
+            if likely is not None:
+                # Unchecked candidates are in likeliest-first order.
+                n_likely = sum(1 for h in more["hits"] if h["id64"] in likely)
+                text = (f"Check {n} unlikely" if not n_likely
+                        else f"{text} ({n_likely} likely)")
+            self.more_btn.configure(text=text)
             self.more_btn.pack(side="right", padx=(0, 8))
         else:
             self.more_btn.pack_forget()
@@ -903,8 +914,15 @@ class App(tk.Tk):
             # whose full record shows them.
             confirm = features.confirmed_picks(picks)
             later = [h for h in prelim if h["id64"] not in dumps] if confirm else []
+            # When every such must-have can be rated from the search results,
+            # say how many of the unchecked candidates look likely.
+            rated = bool(confirm and picked) and all(features.PICKS[k].likely for k in confirm)
+            likely = ({h["id64"] for h in later
+                       if picked.evidence.get(h.get("name", ""), 0.0) >= LIKELY_EVIDENCE}
+                      if rated else None)
             q.put(("more", {"hits": later, "pop_names": pop_names, "picks": picks,
-                            "purpose": purpose, "hide_unfit": hide_unfit} if later else None))
+                            "purpose": purpose, "hide_unfit": hide_unfit,
+                            "likely": likely} if later else None))
             prelim, unconfirmed, lacking = features.keep_confirmed(picks, prelim, dumps)
             for hit in prelim:
                 dump = dumps.get(hit["id64"])
@@ -935,7 +953,13 @@ class App(tk.Tk):
             if confirm:
                 wanted = " + ".join(features.SHORT[k] for k in confirm)
                 summary += f", {len(dumps) - lacking} have {wanted}"
-                if unconfirmed:
+                if unconfirmed and likely is not None:
+                    n_likely = len(likely)
+                    summary += (f" ({unconfirmed} more candidates not checked; none of "
+                                f"them look likely to have it)" if not n_likely else
+                                f" ({unconfirmed} more candidates not checked yet, "
+                                f"{n_likely} of them likely: Check more)")
+                elif unconfirmed:
                     summary += (f" ({unconfirmed} more candidates not checked yet: "
                                 f"Check more)")
             if picked and picked.capped:
@@ -1311,6 +1335,8 @@ class App(tk.Tk):
                     self._finish()
                     if not self.cancel_event.is_set():
                         self._on_select()
+                elif kind == "whatsnew":
+                    self._show_whats_new(msg[1])
                 elif kind == "update":
                     self._show_update(msg[1])
                 elif kind == "notice":
@@ -1513,29 +1539,45 @@ class App(tk.Tk):
         except (ValueError, IndexError):
             return ""
 
+    def _tip_text(self, row: str, key: str) -> str:
+        """Hover text for a cell: every sight with its bodies in Notable;
+        the whole text of other cells when the column cuts it off."""
+        s = self.results.get(row)
+        if s is None:
+            return ""
+        if key == "notable":
+            return "\n".join(features.notable_lines(s.notable)) if s.detailed else ""
+        if key not in TIP_COLUMNS:
+            return ""
+        text = str(self.tree.set(row, key))
+        if self.fonts.base.measure(text) <= self.tree.column(key, "width") - 12:
+            return ""
+        return text
+
     def _on_tree_motion(self, event) -> None:
         row = self.tree.identify_row(event.y)
-        s = self.results.get(row) if row else None
-        if not (s and s.detailed and s.notable and self._column_at(event.x) == "notable"):
+        key = self._column_at(event.x) if row else ""
+        text = self._tip_text(row, key) if row else ""
+        if not text:
             self._hide_tip()
             return
-        if row == self._tip_row and self._tip is not None:
+        if (row, key) == self._tip_row and self._tip is not None:
             self._tip.geometry(f"+{event.x_root + 16}+{event.y_root + 14}")
             return
         self._hide_tip()
         tip = tk.Toplevel(self)
         tip.wm_overrideredirect(True)
         tip.configure(background=theme.BORDER)
-        tk.Label(tip, text="\n".join(features.notable_lines(s.notable)), justify="left",
+        tk.Label(tip, text=text, justify="left", wraplength=560,
                  background=theme.SURFACE, foreground=theme.TEXT, font=self.fonts.small,
                  padx=8, pady=6).pack(padx=1, pady=1)
         tip.geometry(f"+{event.x_root + 16}+{event.y_root + 14}")
-        self._tip, self._tip_row = tip, row
+        self._tip, self._tip_row = tip, (row, key)
 
     def _hide_tip(self) -> None:
         if self._tip is not None:
             self._tip.destroy()
-        self._tip, self._tip_row = None, ""
+        self._tip, self._tip_row = None, None
 
     # -------------------------------------------------------------- sorting --
     def _on_heading(self, key: str) -> None:
@@ -2432,6 +2474,38 @@ class App(tk.Tk):
             self.msg_queue.put(("notice", "No update",
                                 f"You have the latest version ({version.VERSION})."))
 
+    def _whats_new_check(self) -> None:
+        """After an update, show what's new in this version once. The version
+        that ran last is in the prefs, or (before 1.5.0) in the session file."""
+        previous = (self.prefs.get("seen_version")
+                    or (state.load_session() or {}).get("app_version", ""))
+        if not updater.just_updated(previous) or not self.prefs["check_updates"]:
+            if previous != version.VERSION:
+                self._mark_seen()
+            return
+
+        def fetch() -> None:
+            try:
+                notes = updater.notes_for(version.VERSION)
+            except Exception:
+                return            # offline: try again next start
+            self.msg_queue.put(("whatsnew", notes))
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def _mark_seen(self) -> None:
+        self.prefs["seen_version"] = version.VERSION
+        try:
+            state.save_prefs(self.prefs)
+        except OSError:
+            pass
+
+    def _show_whats_new(self, notes: str | None) -> None:
+        self._mark_seen()
+        if notes:
+            notesview.NotesDialog(self, f"What's new in EDCS {version.VERSION}",
+                                  "You've been updated. Here's what changed.", notes,
+                                  self.fonts, [("Close", "close", True)], wait=False)
+
     def _show_about(self) -> None:
         def set_check(on: bool) -> None:
             self.prefs["check_updates"] = on
@@ -2455,26 +2529,24 @@ class App(tk.Tk):
         r = self.release
         if not r:
             return
-        notes = r.notes or "No release notes."
-        if len(notes) > 900:
-            notes = notes[:900].rstrip() + "…"
+        title = f"EDCS {r.version} is out"
         if not updater.can_self_update():
-            if messagebox.askyesno(
-                    "Update available",
-                    f"Version {r.version} is out (you have {version.VERSION}).\n\n"
-                    f"{notes}\n\nThis copy can't update itself. Open the download "
-                    "page?", parent=self):
+            dlg = notesview.NotesDialog(
+                self, title, f"You have {version.VERSION}. This copy can't update "
+                "itself; get the new version from the download page.", r.notes,
+                self.fonts, [("Not now", "no", False), ("Open download page", "yes", True)])
+            if dlg.choice == "yes":
                 webbrowser.open(r.page)
             return
         if self._busy():
             messagebox.showinfo("Update", "Wait for the current search to finish, "
                                 "then try again.", parent=self)
             return
-        if not messagebox.askyesno(
-                "Update available",
-                f"Version {r.version} is out (you have {version.VERSION}).\n\n{notes}"
-                "\n\nDownload it and restart now? Your current results are kept.",
-                parent=self):
+        dlg = notesview.NotesDialog(
+            self, title, f"You have {version.VERSION}. Updating downloads it and "
+            "restarts EDCS; your current results are kept.", r.notes, self.fonts,
+            [("Not now", "no", False), ("Download and restart", "yes", True)])
+        if dlg.choice != "yes":
             return
         self.update_btn.state(["disabled"])
         self._status("Downloading update…")

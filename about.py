@@ -28,8 +28,8 @@ PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in
            "your last session when you reopen it, downloads Raven Colonial's public "
            "list of system nicknames and asks Raven about systems you select, and "
            "(if the option below is on) asks GitHub at start-up whether a newer "
-           "version exists. It sends no personal data or game files, and has no "
-           "analytics or tracking.")
+           "version exists, and once after an update fetches what's new in it. It "
+           "sends no personal data or game files, and has no analytics or tracking.")
 
 
 def bundled(name: str) -> str:
@@ -148,8 +148,11 @@ class AboutDialog(tk.Toplevel):
 
     def _show_cache(self) -> None:
         count, size = dumpcache.stats()
+        pages = dumpcache.search_pages()
         cap = dumpcache.MAX_BYTES // (1024 * 1024)
-        self.cache_var.set(f"System data cache: {count:,} systems, "
+        searches = (f" and {pages:,} search result page{'s' if pages != 1 else ''} "
+                    "from the last day" if pages else "")
+        self.cache_var.set(f"Data cache: {count:,} systems{searches}, "
                            f"{size / (1024 * 1024):.1f} MB (kept under {cap} MB)")
 
     def _clear_cache(self) -> None:

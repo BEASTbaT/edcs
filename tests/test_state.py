@@ -99,9 +99,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(len(state.list_saves()), 1)
 
     def test_prefs_default_and_round_trip(self):
-        self.assertEqual(state.load_prefs(), {"check_updates": True})
-        state.save_prefs({"check_updates": False, "junk": 1})
-        self.assertEqual(state.load_prefs(), {"check_updates": False})
+        self.assertEqual(state.load_prefs(), {"check_updates": True, "seen_version": ""})
+        state.save_prefs({"check_updates": False, "seen_version": "1.5.0", "junk": 1})
+        self.assertEqual(state.load_prefs(), {"check_updates": False, "seen_version": "1.5.0"})
 
     def test_age_text(self):
         self.assertEqual(state.age_text(1000, now=1030), "just now")

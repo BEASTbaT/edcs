@@ -102,7 +102,8 @@ def _read_json(path: str) -> dict | None:
 
 
 # ------------------------------------------------------------- preferences --
-PREF_DEFAULTS = {"check_updates": True}
+PREF_DEFAULTS = {"check_updates": True,
+                 "seen_version": ""}   # last version whose "What's new" was handled
 
 
 def prefs_path() -> str:
