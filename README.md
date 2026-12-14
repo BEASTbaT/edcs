@@ -149,7 +149,7 @@ particular kind of colony, not just general value:
 | High population | An Earth-like or water world for a big Tier 3 port |
 | Tourism | Black holes, neutron stars, white dwarfs and showpiece worlds |
 | Exobiology / science | Landable worlds rich in biological signals |
-| Scenic home base | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Passes from about a 30° planet fixed in the sky; the system's other sights add to the score |
+| Scenic home base | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Also the sky behind the system: inside or just outside a nebula's region (Pleiades, Witch Head, the Snake and Pipe dark clouds and about 50 more), near the galactic core, or far above the galactic plane. Passes from about a 30° planet fixed in the sky, or from well inside a nebula's region; the system's other sights add to the score |
 
 Each system gets a fit score out of 100 and a clear pass or fail on what the
 purpose really needs. The detail panel shows which body would do which job,
@@ -319,7 +319,9 @@ EDCS stands on the work of the colonisation community:
 - System data comes from [Spansh](https://spansh.co.uk).
 - The tourist beacon systems come from the
   [Elite Dangerous Wiki](https://elite-dangerous.fandom.com/wiki/Tourist_Beacon)'s
-  beacon list.
+  beacon list, plus any beacon players have logged on Spansh since.
+- Nebula positions were measured from the systems named after each nebula on
+  Spansh.
 - Ground-slot estimates and the Raven comparisons follow
   [Raven Colonial](https://ravencolonial.com), which also publishes the system
   nicknames EDCS shows.

@@ -77,6 +77,11 @@ class ClaimProblemTest(unittest.TestCase):
             rec = {"name": name, "population": 0}
             self.assertIn("tourist beacon", spansh.claim_problem(rec))
             self.assertFalse(spansh.is_truly_unclaimed(rec))
+        # A beacon the built-in list doesn't know yet, from Spansh's landmark.
+        new = {"name": "Nowhere AB-C d1-2", "population": 0,
+               "bodies": [{"name": "Nowhere AB-C d1-2 3",
+                           "landmarks": [{"subtype": "Tourist Beacon", "type": "Tourist Beacon"}]}]}
+        self.assertIn("tourist beacon on 3", spansh.locked_by_game(new))
         # A populated system with a beacon (Sol) is explained by its population.
         self.assertEqual(spansh.locked_by_game({"name": "Sol", "population": 1}), "")
         # An ordinary empty system has no allegiance, and a populated or

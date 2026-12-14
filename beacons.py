@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Systems with a tourist beacon, which the game doesn't let anyone colonise.
 
-Spansh has no beacon data, so the list is built in. It holds the system of
-every beacon in the Elite Dangerous Wiki's Tourist Beacon list (fandom.com,
-read 2026-12-09: 753 beacons in 553 systems), spelled as Spansh spells them.
+The list is built in because Spansh only knows a beacon once a player has
+logged it in the codex: on 2026-12-14 Spansh had a Tourist Beacon landmark
+in 108 systems, every one of them in this list, but that is only 20% of it.
+spansh.SITE_LANDMARKS also matches the landmark, to catch beacons added
+since. The list holds the system of every beacon in the Elite Dangerous
+Wiki's Tourist Beacon list (fandom.com, read 2026-12-09: 753 beacons in 553
+systems), spelled as Spansh spells them.
 Beacons rarely change. Frontier doesn't document the rule, but every empty
 beacon system near inhabited space checked in game was blocked, and only one
 of the 553 (Pleiades Sector HC-U b3-0, a surface beacon) has been colonised.

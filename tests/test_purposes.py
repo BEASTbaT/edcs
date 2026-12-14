@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import economy  # noqa: E402
 import purposes  # noqa: E402
+import sky  # noqa: E402
 
 SYS = "Test"
 
@@ -425,6 +426,36 @@ class ScenicTest(unittest.TestCase):
         gg = planet(1, "Class I gas giant", ON_STAR, radius=70000)
         heavy = moon_of(2, 1, 70000, 50, gravity=3.0)     # no ground slots
         self.assertFalse(self.fit(gg, heavy).fits)
+
+
+class SkyTest(unittest.TestCase):
+    def kinds(self, x, y, z):
+        return [b.kind for b in sky.backdrop({"coords": {"x": x, "y": y, "z": z}})]
+
+    def test_nebulae_count_only_close_in(self):
+        self.assertEqual(self.kinds(0, 0, 0), [])                   # Sol: Pleiades is far
+        self.assertEqual(self.kinds(-78.6, -149.6, -340.5), ["inside"])   # Merope
+        self.assertEqual(self.kinds(-81, -147, -500), ["nebula"])  # just outside
+        helix = next(n for n in sky.NEBULAE if n.name == "Helix")
+        self.assertEqual(self.kinds(helix.x, helix.y, helix.z), ["planetary"])
+        self.assertEqual(self.kinds(helix.x + 80, helix.y, helix.z), [])
+        self.assertEqual(sky.backdrop({}), [])
+
+    def test_galaxy_views(self):
+        self.assertIn("core", self.kinds(*sky.CORE[:2], sky.CORE[2] - 3000))
+        self.assertIn("above_plane", self.kinds(0, 2000, 10000))
+
+    def test_scenic_passes_inside_a_nebula(self):
+        rocky = planet(1, "Rocky body", ON_STAR, landable=True, atmosphere="Thin Argon")
+        dump = {"name": SYS, "bodies": [star(0), rocky]}
+        self.assertFalse(purposes.evaluate("scenic", {**dump, "coords": {"x": 0, "y": 0, "z": 0}}).fits)
+        inside = purposes.evaluate("scenic", {**dump, "coords": {"x": -78.6, "y": -149.6,
+                                                                 "z": -340.5}})
+        self.assertTrue(inside.fits)
+        self.assertIn("Pleiades", inside.summary)
+        hit = {"bodies": [], "x": -78.6, "y": -149.6, "z": -340.5}
+        self.assertGreater(purposes.prelim_rank("scenic", hit),
+                           purposes.prelim_rank("scenic", {**hit, "x": 0, "y": 0, "z": 0}))
 
 
 if __name__ == "__main__":

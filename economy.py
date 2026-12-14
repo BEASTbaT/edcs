@@ -114,6 +114,7 @@ class SystemModel:
     bodies: list[Body]
     reserve: str = ""        # pristine / major / common / low / depleted / "" unknown
     raw: list[dict] = field(default_factory=list)   # the record's bodies, as Spansh gives them
+    coords: dict = field(default_factory=dict)       # the system's x, y, z
 
     def __post_init__(self) -> None:
         self.bynum = {b.num: b for b in self.bodies}
@@ -218,7 +219,7 @@ def build_model(dump: dict) -> SystemModel:
     # uncolonised system is pristine.
     reserve = reserves[0] if reserves else "pristine"
     return SystemModel(name=dump.get("name", ""), bodies=bodies, reserve=reserve,
-                       raw=list(dump.get("bodies", [])))
+                       raw=list(dump.get("bodies", [])), coords=dump.get("coords") or {})
 
 
 def _children(m: SystemModel, parent: Body) -> list[Body]:

@@ -84,7 +84,10 @@ LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid si
 # Shipwreck (too few claims nearby to tell), and landmark types the test had
 # no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
 _THARGOID = "a Thargoid site"
+# Tourist Beacon: every one of the 108 systems Spansh has this landmark in
+# is in beacons.py (2026-12-14); matched here for beacons added since.
 SITE_LANDMARKS = {
+    "Tourist Beacon": "a tourist beacon",
     "Abandoned Base": "an abandoned base",
     "Crashed Ship": "a crashed ship site",
     "Wrecked Ship": "a wrecked ship site",

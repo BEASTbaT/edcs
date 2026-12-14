@@ -26,6 +26,7 @@ from typing import Callable
 
 import economy
 import features
+import sky
 from economy import Body, SystemModel
 
 STARISH = economy.STARISH
@@ -73,6 +74,7 @@ class Purpose:
     blurb: str
     evaluate: Callable[[SystemModel], PurposeFit]
     prelim: Callable[[list[str]], float]  # rough rank from search-hit body types
+    prelim_hit: Callable[[dict], float] | None = None   # extra from the hit itself
 
 
 # --------------------------------------------------------------- helpers --
@@ -724,7 +726,9 @@ def eval_exobiology(m: SystemModel) -> PurposeFit:
 # using the same geometry as the sights (features.surface_views). Points per
 # thing seen; a planet, binary partner or star scores by how much sky it
 # fills. Galaxy-wide rarity sets the order: rings seen from inside or above
-# and stellar remnants are rarer than a big gas giant overhead.
+# and stellar remnants are rarer than a big gas giant overhead. The sky behind
+# the system (a nearby nebula, the galactic core, height above the galactic
+# plane: sky.py) is the same from every body, so it scores once.
 SCENIC_POINTS = {"inside_rings": 20, "rings_above": 15, "own_rings": 10, "pink": 10,
                  "skims": 5, "life": 4}
 SCENIC_WORLDS = {"Earth-like world": 15, "Water world": 10, "Ammonia world": 10}
@@ -732,6 +736,8 @@ SCENIC_EXOTIC = {"black hole": 15, "neutron star": 10, "white dwarf": 8}
 SCENIC_FIXED = 5         # a planet that never moves in the sky
 SCENIC_GOOD = 20.0       # a view score this high is worth building at (a 30° locked planet)
 SCENIC_BEST = 45.0       # view score that earns full marks for the best site
+SCENIC_SKY = 20.0        # points for the sky behind the system (sky.backdrop)
+SCENIC_BIG_SKY = 0.75    # backdrop this strong passes on its own: well inside a nebula's region
 
 
 def _view_points(v: features.View) -> float:
@@ -767,7 +773,7 @@ def eval_scenic(m: SystemModel) -> PurposeFit:
             rated.append((score, text, b, views))
     rated.sort(key=lambda r: (-r[0], -slots(r[2])))
     best = rated[0] if rated else None
-    fit.part("best view from a port site", best[0] / SCENIC_BEST * 60 if best else 0, 60)
+    fit.part("best view from a port site", best[0] / SCENIC_BEST * 50 if best else 0, 50)
     if best:
         fit.role(m, best[2], f"Home base: {best[1]}")
         if any(v.kind == "planet" and not v.fixed and v.deg >= features.FIXED_VIEW_DEG
@@ -775,16 +781,26 @@ def eval_scenic(m: SystemModel) -> PurposeFit:
             fit.note(f"{m.short(best[2])} isn't tidally locked, so its planet rises and "
                      "sets rather than hanging in one place.")
     if len(rated) > 1:
-        fit.part("second view site", rated[1][0] / SCENIC_BEST * 15, 15)
+        fit.part("second view site", rated[1][0] / SCENIC_BEST * 10, 10)
         fit.role(m, rated[1][2], f"Second view: {rated[1][1]}")
+    backdrop = sky.backdrop(m.coords)
+    fit.part("sky: " + ("; ".join(b.text for b in backdrop[:2]) if backdrop
+                        else "no nebula or galaxy view"),
+             sum(b.size for b in backdrop) * SCENIC_SKY, SCENIC_SKY)
     sights = features.notable(m.name, m.raw)
     fit.part(f"{len(sights)} notable sight{'s' if len(sights) != 1 else ''} in the system",
-             sat(len(sights), 3) * 15, 15)
+             sat(len(sights), 3) * 12, 12)
     if best:
-        fit.part(f"~{slots(best[2])} ground slots at the home base", slots(best[2]) / 7 * 10, 10)
-    fit.fits = fit.check(bool(best) and best[0] >= SCENIC_GOOD,
-                         "a landable port site with a striking view")
-    fit.summary = (f"{m.short(best[2])}: {best[3][0].text}" if best else "no view site")
+        fit.part(f"~{slots(best[2])} ground slots at the home base", slots(best[2]) / 7 * 8, 8)
+    big_sky = bool(backdrop) and backdrop[0].size >= SCENIC_BIG_SKY
+    fit.fits = fit.check(bool(best) and (best[0] >= SCENIC_GOOD or big_sky),
+                         "a landable port site with a striking view or sky")
+    if best:
+        fit.summary = f"{m.short(best[2])}: {best[3][0].text}"
+        if big_sky:
+            fit.summary += f"; {backdrop[0].text}"
+    else:
+        fit.summary = "no view site"
     return fit
 
 
@@ -849,7 +865,8 @@ PURPOSES: dict[str, Purpose] = {p.key: p for p in (
             eval_scenic,
             lambda t: (min(_count(t, "gg"), 3) * 2 + _count(t, "elw") * 4
                        + _count(t, "ww", "aw", "bh", "ns") * 3 + _count(t, "wd")
-                       + min(_count(t, "hmc", "rb", "ib", "ri", "mrb"), 6))),
+                       + min(_count(t, "hmc", "rb", "ib", "ri", "mrb"), 6)),
+            lambda hit: sum(b.size for b in sky.backdrop(hit)) * 8),
 )}
 
 NONE_KEY = "none"
@@ -878,4 +895,6 @@ def prelim_rank(key: str, hit: dict) -> float:
         return float(hit.get("body_count") or 0)
     types = [economy.classify(b.get("type") or "", b.get("subtype") or "")
              for b in hit.get("bodies") or []]
-    return PURPOSES[key].prelim(types) * 100 + (hit.get("body_count") or 0)
+    p = PURPOSES[key]
+    extra = p.prelim_hit(hit) if p.prelim_hit else 0.0
+    return (p.prelim(types) + extra) * 100 + (hit.get("body_count") or 0)
