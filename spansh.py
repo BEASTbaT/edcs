@@ -165,7 +165,9 @@ class PickResult:
 
 
 def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
-    _throttled_wait()
+    """One page of a Spansh body search, slimmed to what EDCS reads: the
+    count and each body's name and system. Served from the disk cache
+    (dumpcache.get_search) for a day."""
     payload = {
         "filters": {**filters, "distance": {"min": "0", "max": str(radius)}},
         "sort": [{"distance": {"direction": "asc"}}],
@@ -173,6 +175,10 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
         "page": page,
         "reference_system": reference,
     }
+    cached = dumpcache.get_search(payload)
+    if cached is not None:
+        return cached
+    _throttled_wait()
     resp = _session.post(f"{BASE_URL}/bodies/search", json=payload, timeout=60)
     if resp.status_code != 200:
         raise SpanshError(f"Spansh body search failed (HTTP {resp.status_code}): "
@@ -180,7 +186,11 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
     data = resp.json()
     if "error" in data:
         raise SpanshError(f"Spansh body search error: {data['error']}")
-    return data
+    slim = {"count": data.get("count", 0),
+            "results": [{"name": b.get("name", "?"), "system_name": b.get("system_name", "")}
+                        for b in data.get("results") or []]}
+    dumpcache.put_search(payload, slim)
+    return slim
 
 
 # Special surface sites: crashed and wrecked ships, abandoned bases, Thargoid

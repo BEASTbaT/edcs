@@ -217,7 +217,9 @@ downloaded for scoring needs no second request. **Refresh live** always
 fetches fresh data. Must-haves that come down to a kind of body (Earth-like,
 water and ammonia worlds, kinds of star and gas giant, a close second star)
 are filtered in Spansh's system search, with no separate body search; the
-others start from the rarest thing they need. The cache is kept under 50 MB by dropping
+others start from the rarest thing they need, and their body searches are
+kept for a day, so trying another purpose or setting in the same area asks
+Spansh only for the claim status. The cache is kept under 50 MB by dropping
 the systems you haven't used for longest; **About** shows its size and can
 clear it.
 

@@ -111,6 +111,35 @@ class DumpCacheTest(unittest.TestCase):
                 spansh.fetch_dumps_parallel([9])             # still fine for scoring
             self.assertEqual(get.call_count, 2)
 
+    def test_search_pages_kept_for_a_day(self):
+        payload = {"filters": {"subtype": {"value": ["Water world"]}}, "page": 0}
+        page = {"count": 1, "results": [{"name": "A 1", "system_name": "A"}]}
+        dumpcache.put_search(payload, page, now=1000.0)
+        same = {"page": 0, "filters": {"subtype": {"value": ["Water world"]}}}
+        self.assertEqual(dumpcache.get_search(same, now=1000.0 + DAY - 60), page)
+        self.assertIsNone(dumpcache.get_search(same, now=1000.0 + DAY))
+        self.assertIsNone(dumpcache.get_search({**payload, "page": 1}, now=1000.0))
+        # Storing a new page drops the expired ones; clearing drops all.
+        dumpcache.put_search({**payload, "page": 1}, page, now=1000.0 + 2 * DAY)
+        rows = dumpcache._db().execute("SELECT COUNT(*) FROM searches").fetchone()[0]
+        self.assertEqual(rows, 1)
+        dumpcache.clear()
+        self.assertIsNone(dumpcache.get_search({**payload, "page": 1}, now=1000.0 + 2 * DAY))
+
+    def test_body_search_asks_spansh_once(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = {"count": 1, "results": [
+            {"name": "A 1", "system_name": "A", "subtype": "Water world", "rings": []}]}
+        with mock.patch.object(spansh._session, "post", return_value=resp) as post, \
+                mock.patch.object(spansh, "_throttled_wait"):
+            first = spansh._body_page({"subtype": {"value": ["Water world"]}}, "Sol", 20, 0)
+            again = spansh._body_page({"subtype": {"value": ["Water world"]}}, "Sol", 20, 0)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(first, again)
+            self.assertEqual(first["results"], [{"name": "A 1", "system_name": "A"}])
+            spansh._body_page({"subtype": {"value": ["Water world"]}}, "Sol", 30, 0)
+            self.assertEqual(post.call_count, 2)     # another area: asked again
+
 
 if __name__ == "__main__":
     unittest.main()

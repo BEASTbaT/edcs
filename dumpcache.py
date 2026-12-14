@@ -1,6 +1,7 @@
 # EDCS - Elite Dangerous Colonization Scout. Copyright (C) 2026 BEASTbaT
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
-"""Disk cache for Spansh full system records (/api/dump/<id64>).
+"""Disk cache for Spansh full system records (/api/dump/<id64>) and for
+body-search pages (/api/bodies/search).
 
 Why: a search fetches about 60 full records and a bridge search more, and
 running the same area again (new filters, a new purpose) used to fetch them
@@ -20,6 +21,13 @@ always fetches fresh. When the cache passes MAX_BYTES, the least recently
 used records are dropped until it is under TRIM_TO_BYTES, so trimming
 happens now and then rather than after every search.
 
+Body-search pages (must-haves and the surface-site lookup) are kept for a
+day, slimmed to the count and the body and system names EDCS reads from
+them: about 2-3 KB per 500-body page. Trying different purposes or settings
+in the same area then repeats none of these searches. A day is short enough
+that newly scanned bodies show up soon; body searches never carry claim
+status. Expired pages are dropped as new ones are stored.
+
 Storage: one SQLite file in the user's cache folder, compressed JSON per
 system. One file rather than thousands avoids slow virus scans on Windows.
 """
@@ -37,6 +45,7 @@ import zlib
 import version
 
 MAX_AGE_S = 14 * 86400
+SEARCH_MAX_AGE_S = 86400
 MAX_BYTES = 50 * 1024 * 1024
 TRIM_TO_BYTES = 40 * 1024 * 1024
 
@@ -72,6 +81,8 @@ def _db() -> sqlite3.Connection | None:
             conn.execute("CREATE TABLE IF NOT EXISTS records (id64 INTEGER PRIMARY KEY, "
                          "fetched_at REAL NOT NULL, used_at REAL NOT NULL, "
                          "data BLOB NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS searches (key TEXT PRIMARY KEY, "
+                         "fetched_at REAL NOT NULL, data BLOB NOT NULL)")
             conn.commit()
             _total = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) "
                                   "FROM records").fetchone()[0]
@@ -126,6 +137,47 @@ def put(id64: int, record: dict, now: float | None = None) -> None:
             _trim_locked(now)
 
 
+def search_key(payload: dict) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def get_search(payload: dict, now: float | None = None) -> dict | None:
+    """A stored body-search page for exactly this request, if younger than
+    SEARCH_MAX_AGE_S."""
+    now = time.time() if now is None else now
+    with _lock:
+        db = _db()
+        if db is None:
+            return None
+        try:
+            row = db.execute("SELECT fetched_at, data FROM searches WHERE key = ?",
+                             (search_key(payload),)).fetchone()
+            if row is None or now - row[0] >= SEARCH_MAX_AGE_S:
+                return None
+            return json.loads(zlib.decompress(row[1]))
+        except (sqlite3.Error, zlib.error, ValueError):
+            return None
+
+
+def put_search(payload: dict, page: dict, now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    try:
+        blob = zlib.compress(json.dumps(page, separators=(",", ":")).encode(), 6)
+    except (TypeError, ValueError):
+        return
+    with _lock:
+        db = _db()
+        if db is None:
+            return
+        try:
+            db.execute("DELETE FROM searches WHERE fetched_at <= ?", (now - SEARCH_MAX_AGE_S,))
+            db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?, ?)",
+                       (search_key(payload), now, blob))
+            db.commit()
+        except sqlite3.Error:
+            pass
+
+
 def _trim_locked(now: float) -> None:
     """Drop expired records, then the least recently used, until the cache
     is under TRIM_TO_BYTES. Caller holds _lock."""
@@ -154,13 +206,17 @@ def _trim_locked(now: float) -> None:
 
 
 def tidy(now: float | None = None) -> None:
-    """Start-up housekeeping: drop expired records and enforce the size cap."""
+    """Start-up housekeeping: drop expired records and search pages, and
+    enforce the size cap."""
     now = time.time() if now is None else now
     with _lock:
         db = _db()
         if db is None:
             return
         try:
+            db.execute("DELETE FROM searches WHERE fetched_at <= ?",
+                       (now - SEARCH_MAX_AGE_S,))
+            db.commit()
             expired = db.execute("SELECT COUNT(*) FROM records WHERE fetched_at <= ?",
                                  (now - MAX_AGE_S,)).fetchone()[0]
         except sqlite3.Error:
@@ -194,6 +250,7 @@ def clear() -> None:
             return
         try:
             db.execute("DELETE FROM records")
+            db.execute("DELETE FROM searches")
             db.commit()
             db.execute("VACUUM")
             _total = 0
