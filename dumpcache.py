@@ -81,9 +81,11 @@ def _db() -> sqlite3.Connection | None:
     return _conn
 
 
-def get(id64: int, now: float | None = None) -> dict | None:
-    """A cached record younger than MAX_AGE_S, or None."""
+def get(id64: int, now: float | None = None, max_age: float | None = None) -> dict | None:
+    """A cached record younger than ``max_age`` seconds (default MAX_AGE_S),
+    or None."""
     now = time.time() if now is None else now
+    max_age = MAX_AGE_S if max_age is None else max_age
     with _lock:
         db = _db()
         if db is None:
@@ -91,7 +93,7 @@ def get(id64: int, now: float | None = None) -> dict | None:
         try:
             row = db.execute("SELECT fetched_at, data FROM records WHERE id64 = ?",
                              (int(id64),)).fetchone()
-            if row is None or now - row[0] >= MAX_AGE_S:
+            if row is None or now - row[0] >= max_age:
                 return None
             db.execute("UPDATE records SET used_at = ? WHERE id64 = ?", (now, int(id64)))
             db.commit()

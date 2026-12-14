@@ -41,8 +41,9 @@ BODIES = [
 
 class PickTest(unittest.TestCase):
     def matches(self, key):
+        ctx = features._System(BODIES)
         return [features.short_name(b["name"], SYS) for b in BODIES
-                if features.PICKS[key].match(b)]
+                if features.PICKS[key].match(b, ctx)]
 
     def test_each_pick(self):
         self.assertEqual(self.matches("elw"), ["1"])
@@ -74,20 +75,190 @@ class PickTest(unittest.TestCase):
 class NotableTest(unittest.TestCase):
     def test_sights(self):
         found = dict(features.notable(SYS, BODIES))
-        self.assertEqual(found["Oxygen-atmosphere landable"], ["2"])
+        self.assertEqual(found["Oxygen or water air landable"], ["2"])
         self.assertEqual(found["Helium-atmosphere landable"], ["4"])
         self.assertEqual(found["Ringed landable"], ["3"])
         self.assertEqual(found["Black lava world"], ["3"])
         self.assertEqual(found["Large landable world"], ["4"])
         self.assertEqual(found["Gas giant with life"], ["6"])
         self.assertEqual(found["Close second star"], ["B"])
-        self.assertNotIn("Water-atmosphere landable", found)
+        self.assertEqual(found["White dwarf"], ["B"])
 
     def test_text(self):
         self.assertEqual(features.notable_text([]), "—")
         self.assertEqual(features.notable_text([("Ringed landable", ["1", "2"]),
                                                 ("Black lava world", ["3"])]),
                          "2× Ringed landable, Black lava world")
+
+
+KM = 1 / features.AU_KM     # semiMajorAxis is in AU; ring radii are in metres
+
+
+def sky_body(body_id, name, sub="Rocky body", parents=(), **kw):
+    b = {"bodyId": body_id, "name": f"{SYS} {name}", "subType": sub,
+         "type": "Star" if sub.endswith("Star") else "Planet", "parents": list(parents)}
+    b.update(kw)
+    return b
+
+
+STAR = {"Star": 0}
+SKY = [
+    sky_body(0, "A", "K (Yellow-Orange) Star", solarRadius=0.8),
+    # A ringed giant: one tidally locked moon inside the rings, one tilted
+    # moon outside them, and an Earth-like moon.
+    sky_body(1, "1", "Class I gas giant", [STAR], radius=70_000, semiMajorAxis=1.0,
+             rings=[{"type": "Icy", "innerRadius": 100_000e3, "outerRadius": 200_000e3}]),
+    sky_body(2, "1 a", parents=[{"Planet": 1}, STAR], isLandable=True, radius=1000,
+             rotationalPeriodTidallyLocked=True, semiMajorAxis=150_000 * KM),
+    sky_body(3, "1 b", parents=[{"Planet": 1}, STAR], isLandable=True, radius=1000,
+             orbitalInclination=-150, semiMajorAxis=300_000 * KM),
+    sky_body(4, "1 c", "Earth-like world", [{"Planet": 1}, STAR], radius=5000,
+             semiMajorAxis=900_000 * KM),
+    sky_body(5, "1 a a a", parents=[{"Planet": 9}, {"Planet": 8}, {"Planet": 2}, STAR],
+             isLandable=True),
+    # A ringed water world with a landable moon.
+    sky_body(6, "2", "Water world", [STAR], radius=6000, semiMajorAxis=2.0,
+             rings=[{"type": "Rocky", "innerRadius": 10_000e3, "outerRadius": 20_000e3}]),
+    sky_body(7, "2 a", parents=[{"Planet": 6}, STAR], isLandable=True, radius=1000,
+             semiMajorAxis=100_000 * KM),
+    # Two landable planets around a shared barycentre, 8,000 km apart.
+    sky_body(8, "3", parents=[{"Null": 20}, STAR], isLandable=True, radius=2000,
+             semiMajorAxis=4000 * KM),
+    sky_body(9, "4", parents=[{"Null": 20}, STAR], isLandable=True, radius=2000,
+             semiMajorAxis=4000 * KM),
+    # Close to the star, and a far orbit that dives in close.
+    sky_body(10, "5", parents=[STAR], isLandable=True, radius=1000,
+             semiMajorAxis=1_500_000 * KM),
+    sky_body(11, "6", parents=[STAR], isLandable=True, radius=1000,
+             orbitalEccentricity=0.9, semiMajorAxis=20_000_000 * KM),
+    sky_body(12, "B", "M (Red dwarf) Star", [{"Null": 21}], rings=[{"type": "Rocky"}]),
+    sky_body(13, "C", "L (Brown dwarf) Star", [{"Null": 21}], rings=[{"type": "Rocky"}]),
+    sky_body(14, "7", parents=[STAR], isLandable=True,
+             signals={"genuses": ["$Codex_Ent_Brancae_Name;", "$Codex_Ent_Bacterial_Genus_Name;"]}),
+]
+
+
+class SkySightTest(unittest.TestCase):
+    def test_angle(self):
+        # The Moon seen from Earth's surface: about half a degree.
+        self.assertAlmostEqual(features._angle(1737.4, 384_400, 6371), 0.53, places=2)
+        self.assertEqual(features._angle(100, 50), 180.0)   # touching
+        self.assertEqual(features._angle(0, 50), 0.0)
+
+    def test_sights(self):
+        found = dict(features.notable(SYS, SKY))
+        self.assertEqual(found["Huge planet fixed in the sky"], ["1 a (56°)"])
+        self.assertEqual(found["Moon inside its planet's rings"], ["1 a"])
+        self.assertEqual(found["Rings seen from above"], ["1 b"])   # 150° folds to 30°
+        self.assertEqual(found["Earth-like moon"], ["1 c"])
+        self.assertEqual(found["Moon of a moon of a moon"], ["1 a a a"])
+        self.assertEqual(found["Ringed water world"], ["2"])
+        self.assertEqual(found["Water world in the sky"], ["2 a (6.9°)"])
+        self.assertEqual(found["Binary partner fills the sky"], ["3 (39°)", "4 (39°)"])
+        self.assertEqual(found["Huge star in the sky"], ["5 (44°)"])
+        self.assertEqual(found["Landable that skims its star"], ["6"])
+        self.assertEqual(found["Ringed star"], ["B"])               # not the brown dwarf
+        self.assertEqual(found["Brain trees"], ["7"])
+        for absent in ("Earth-like world in the sky", "Ringed Earth-like world",
+                       "Crystalline shards", "Anemones"):
+            self.assertNotIn(absent, found)
+
+    def test_untilted_or_unlocked_moons_are_not_sights(self):
+        found = dict(features.notable(SYS, SKY))
+        # 1 b is close but not tidally locked; 1 a orbits in the ring plane.
+        self.assertNotIn("1 b", " ".join(found["Huge planet fixed in the sky"]))
+        self.assertNotIn("1 a", found["Rings seen from above"])
+
+    def test_pink_water_world(self):
+        def ww(body_id, parents, atmo="Thick Argon-rich"):
+            return sky_body(body_id, str(body_id), "Water world", parents, atmosphereType=atmo)
+        bodies = [
+            sky_body(0, "A", "L (Brown dwarf) Star", spectralClass="L9"),
+            sky_body(1, "B", "M (Red dwarf) Star", [{"Null": 50}]),
+            sky_body(2, "C", "T (Brown dwarf) Star", [{"Null": 50}]),
+            ww(3, [{"Null": 7}, {"Star": 0}]),         # binary planet under the dwarf
+            ww(4, [{"Star": 0}], atmo="Thin Carbon dioxide-rich"),
+            ww(5, [{"Star": 1}]),                      # red dwarf light
+            ww(6, [{"Null": 50}]),                     # around both stars: unclear
+        ]
+        found = dict(features.notable(SYS, bodies))
+        self.assertEqual(found["Pink water world"], ["3 (L9 brown dwarf)"])
+
+    def test_no_parents_no_sights(self):
+        # Search-hit style bodies (no orbits) must not break or match.
+        hit_bodies = [{"name": f"{SYS} 1", "subtype": "Water world", "type": "Planet"}]
+        self.assertEqual(features.notable(SYS, hit_bodies), [])
+
+
+RSUN = 1 / features.SUN_RADIUS_KM   # solarRadius is in solar radii
+ODD = [
+    sky_body(0, "A", "Neutron Star", solarRadius=10 * RSUN),
+    sky_body(1, "1", parents=[STAR], isLandable=True, radius=150, rotationalPeriod=0.05,
+             semiMajorAxis=0.5),
+    sky_body(2, "2", "Earth-like world", [STAR]),
+    sky_body(3, "3", "Earth-like world", [STAR]),
+    sky_body(4, "4", "Earth-like world", [STAR], distanceToArrival=0),
+    sky_body(5, "5", "Metal-rich body", [STAR], terraformingState="Terraformable"),
+    sky_body(6, "6", parents=[STAR], isLandable=True,
+             signals={"genuses": ["$Codex_Ent_Electricae_Genus_Name;"]}),
+    sky_body(7, "B", "C Star", [{"Null": 40}], solarRadius=1.0, semiMajorAxis=1.5 / 215.03),
+    sky_body(8, "C", "M (Red giant) Star", [{"Null": 40}], solarRadius=1.0,
+             semiMajorAxis=1.5 / 215.03),
+]
+
+
+class OddSightTest(unittest.TestCase):
+    def test_sights(self):
+        found = dict(features.notable(SYS, ODD))
+        self.assertEqual(found["Tiny landable"], ["1"])
+        self.assertEqual(found["Fast-spinning landable"], ["1"])
+        self.assertEqual(found["Landable orbiting an exotic star"], ["1 (neutron star)", "6 (neutron star)"])
+        self.assertEqual(found["Three or more Earth-like worlds"], ["2", "3", "4"])
+        self.assertEqual(found["You arrive at a planet"], ["4"])
+        self.assertEqual(found["Terraformable metal-rich body"], ["5"])
+        self.assertEqual(found["Electricae (glowing)"], ["6"])
+        self.assertEqual(found["Neutron star"], ["A"])
+        self.assertEqual(found["Carbon star"], ["B"])
+        self.assertEqual(found["Giant or supergiant star"], ["C"])
+        # 3 solar radii apart, centre to centre: a 1-radius gap.
+        self.assertEqual(found["Two stars nearly touching"], ["B", "C"])
+        self.assertNotIn("Six or more water worlds", found)
+
+    def test_two_earth_likes_are_not_three(self):
+        found = dict(features.found_in(["many_elw"], SYS, ODD[:4]))
+        self.assertEqual(found["Three or more Earth-like worlds"], [])
+
+    def test_any_sight_and_confirmation(self):
+        self.assertTrue(features.has_all(["any_sight"], SYS, ODD))
+        dull = [sky_body(0, "A", "K (Yellow-Orange) Star"), sky_body(1, "1", parents=[STAR])]
+        self.assertFalse(features.has_all(["any_sight"], SYS, dull))
+        self.assertEqual(features.confirmed_picks(["elw", "fixed_planet", "pink_ww", "nope"]),
+                         ["fixed_planet", "pink_ww"])
+
+    def test_every_pick_can_be_searched(self):
+        for key, pick in features.PICKS.items():
+            self.assertIn(key, features.SHORT)
+            if key != "any_sight":
+                self.assertTrue(pick.bodies or pick.systems, key)
+
+    def test_body_searches(self):
+        units = features.body_searches(["inside_rings", "many_elw", "elw"])
+        self.assertEqual([(u, k, n) for u, k, _f, n in units],
+                         [("inside_rings", "inside_rings", 1),
+                          ("inside_rings#1", "inside_rings", 1),
+                          ("many_elw", "many_elw", 3)])
+
+
+class KeepConfirmedTest(unittest.TestCase):
+    def test_drops_unchecked_and_lacking(self):
+        hits = [{"id64": i, "name": SYS} for i in (1, 2, 3)]
+        dumps = {1: {"bodies": ODD}, 2: {"bodies": ODD[:2]}}   # 3 has no full record
+        # No pick needs confirming: every hit passes, checked or not.
+        self.assertEqual(features.keep_confirmed(["elw", "many_elw"], hits, dumps), (hits, 0, 0))
+        kept, unchecked, lacking = features.keep_confirmed(["exotic_host"], hits, dumps)
+        self.assertEqual(([h["id64"] for h in kept], unchecked, lacking), ([1, 2], 1, 0))
+        kept, unchecked, lacking = features.keep_confirmed(["touching_stars"], hits, dumps)
+        self.assertEqual(([h["id64"] for h in kept], unchecked, lacking), ([1], 1, 1))
 
 
 class SurfaceSlotScoreTest(unittest.TestCase):
@@ -110,13 +281,15 @@ class SurfaceSlotScoreTest(unittest.TestCase):
 
 
 def fake_bodies(table):
-    """A stand-in for spansh._body_page: ``table`` maps pick key to a list of
-    (system, body) pairs. Honours the system_name filter and paging."""
+    """A stand-in for spansh._body_page: ``table`` maps a body search (see
+    features.body_searches) to a list of (system, body) pairs. Honours the
+    system_name filter and paging."""
     calls = []
+    units = features.body_searches(list(table and [u.split("#")[0] for u in table]))
 
     def page(filters, reference, radius, page_no):
-        key = next(k for k, p in features.PICKS.items()
-                   if all(filters.get(f) == v for f, v in p.filters.items()))
+        bare = {f: v for f, v in filters.items() if f != "system_name"}
+        key = next(u for u, _k, f, _n in units if f == bare)
         rows = table[key]
         if "system_name" in filters:
             rows = [r for r in rows if r[0] in filters["system_name"]["value"]]
@@ -131,15 +304,15 @@ def fake_bodies(table):
 class SystemsWithTest(unittest.TestCase):
     def test_intersection_and_rarest_first(self):
         table = {
-            "elw": [("Alpha", "1"), ("Beta", "2")],
+            "metallic": [("Alpha", "1"), ("Beta", "2")],
             "icy": [(f"Sys{i}", "1") for i in range(1200)] + [("Alpha", "3"), ("Gamma", "1")],
         }
         page, calls = fake_bodies(table)
         with mock.patch.object(spansh, "_body_page", page):
-            r = spansh.systems_with(["icy", "elw"], "Ref", 100)
+            r = spansh.systems_with(["icy", "metallic"], "Ref", 100)
         self.assertEqual(set(r.systems), {"Alpha"})
-        self.assertEqual(r.found("Alpha", ["elw", "icy"]),
-                         [("Earth-like world", ["1"]), ("Icy rings", ["3"])])
+        self.assertEqual(r.found("Alpha", ["metallic", "icy"]),
+                         [("Metallic rings", ["1"]), ("Icy rings", ["3"])])
         # The common pick is searched only among the rare pick's systems.
         self.assertIn(("icy", True, 0), calls)
         self.assertNotIn(("icy", False, 1), calls)
@@ -156,6 +329,57 @@ class SystemsWithTest(unittest.TestCase):
 
     def test_no_picks(self):
         self.assertEqual(spansh.systems_with([], "Ref", 100).systems, {})
+        # Systems-search picks need no body search.
+        self.assertEqual(spansh.systems_with(["elw", "carbon"], "Ref", 100).systems, {})
+
+    def test_bodies_needed(self):
+        elws = [("Alpha", "1"), ("Alpha", "2"), ("Alpha", "3"), ("Beta", "1"), ("Beta", "2")]
+        page, _calls = fake_bodies({"many_elw": elws})
+        with mock.patch.object(spansh, "_body_page", page):
+            r = spansh.systems_with(["many_elw"], "Ref", 100)
+        self.assertEqual(set(r.systems), {"Alpha"})   # Beta has only two
+
+    def test_two_bodies_in_one_system(self):
+        # A moon near rings needs a landable close orbit and a ringed body.
+        table = {"inside_rings": [("Alpha", "1 a"), ("Beta", "2 a")],
+                 "inside_rings#1": [("Alpha", "1"), ("Gamma", "1")]}
+        page, _calls = fake_bodies(table)
+        with mock.patch.object(spansh, "_body_page", page):
+            r = spansh.systems_with(["inside_rings"], "Ref", 100)
+        self.assertEqual(set(r.systems), {"Alpha"})
+        self.assertEqual(r.found("Alpha", ["inside_rings"]),
+                         [("Moon orbiting inside its planet's rings", ["1 a"])])
+
+
+class SystemsSearchPickTest(unittest.TestCase):
+    def test_split(self):
+        self.assertEqual(features.split_picks(["icy", "elw", "binary", "atmo", "elw"]),
+                         (["elw", "binary"], ["icy", "atmo"]))
+
+    def test_payload_bodies_filter(self):
+        plain = spansh._claimable_payload("Ref", 40, 1, 99, (0.0, 15.0))
+        self.assertNotIn("bodies", plain["filters"])
+        filters = features.system_filters(["elw", "binary", "icy", "pink_ww"])
+        self.assertEqual(len(filters), 3)   # icy is a body search only
+        payload = spansh._claimable_payload("Ref", 40, 1, 99, (0.0, 15.0), filters)
+        self.assertEqual(payload["filters"]["bodies"], filters)
+        # Only fields Spansh's systems search honours in its bodies filter.
+        for pick in features.PICKS.values():
+            for entry in pick.systems:
+                self.assertLessEqual(set(entry), {"subtype", "type", "distance_to_arrival"})
+
+    def test_found_in_search_hit_bodies(self):
+        bodies = [  # the short body entries of a systems-search hit
+            {"name": "Sys A", "type": "Star", "subtype": "M (Red dwarf) Star",
+             "distance_to_arrival": 0},
+            {"name": "Sys B", "type": "Star", "subtype": "Neutron Star",
+             "distance_to_arrival": 120.5},
+            {"name": "Sys 3", "type": "Planet", "subtype": "Earth-like world",
+             "distance_to_arrival": 900}]
+        found = dict(features.found_in(["elw", "anomalous", "binary"], "Sys", bodies))
+        self.assertEqual(found["Earth-like world"], ["3"])
+        self.assertEqual(len(found[features.PICKS["anomalous"].label]), 1)
+        self.assertEqual(len(found[features.PICKS["binary"].label]), 1)
 
 
 if __name__ == "__main__":

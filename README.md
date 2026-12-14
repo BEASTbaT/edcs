@@ -85,16 +85,54 @@ It works with direct claims and bridge targets alike.
 
 | Group | You can ask for |
 |---|---|
-| Worlds | Earth-like, water or ammonia world |
-| Landable worlds | Any atmosphere, oxygen or water air, its own rings, volcanism, black lava (silicate vapour geysers) |
+| Any notable sight | Systems with at least one of the notable sights below |
+| Worlds | Earth-like, water or ammonia world; pink water world; three or more Earth-like worlds; six or more water worlds; an Earth-like world orbiting a planet; ringed Earth-like, water or ammonia world; terraformable metal-rich body |
+| Gas giants | With life; water giant; helium or helium-rich gas giant |
+| Landable worlds | Any atmosphere, oxygen or water air, helium air, its own rings, volcanism, black lava (silicate vapour geysers), large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
+| Views from the surface | A huge planet fixed in the sky; a binary partner planet filling the sky; an Earth-like, water or ammonia world in the sky; a huge star; an orbit that dives close to its star; a moon inside its planet's rings or seeing them from above; a landable orbiting a neutron star, black hole or white dwarf |
+| Surface life | Brain trees, crystalline shards, sinuous tubers, anemones, Electricae |
 | Rings | Metallic or icy rings |
-| Stars | Neutron star, black hole, white dwarf or Wolf-Rayet; a second star within 500 Ls of arrival |
+| Stars | Any exotic star, or a black hole, neutron star, white dwarf or Wolf-Rayet star; carbon star; giant or supergiant; ringed star; two stars nearly touching; a second star within 500 Ls of arrival |
+| Oddities | A moon of a moon of a moon; arriving at a planet instead of a star |
+
+Some must-haves can't be searched for directly: Spansh can't tell which body
+a moon orbits, whether it is tidally locked, or how much sky something fills.
+For these, EDCS searches for systems that might have it, then checks the full
+system data and keeps only those that do. Only the systems that get full data
+can be checked, so a wide search may say how many candidates it couldn't
+check; narrow the radius to check them.
 
 ### Notable sights
-Rare and striking things are pointed out in the **Notable** column, such as
-oxygen- or water-atmosphere landables, ringed landables, black lava worlds,
-large landable worlds, gas giants with life and close second stars. They
+Rare and striking things are pointed out in the **Notable** column. They
 don't change the score; they're there to tell you what makes a system special.
+Every notable sight is also a must-have, so you can search for it.
+
+- **Pink water worlds:** a water world with a thick atmosphere, lit by a
+  brown dwarf.
+- **Views from a landable body**, worked out from its orbit, with how much of
+  the sky they fill:
+  - a huge planet fixed in the sky (a tidally locked moon whose planet spans
+    30° or more);
+  - a binary partner planet that fills the sky;
+  - an Earth-like, water or ammonia world in the sky;
+  - a huge star (20° or more);
+  - a landable whose orbit dives close to its star;
+  - a moon orbiting inside its planet's rings, or tilted enough to see the
+    rings from above;
+  - a landable orbiting a neutron star, black hole or white dwarf.
+- **Surface life:** brain trees, crystalline shards, sinuous tubers,
+  anemones and Electricae, when they have been scanned.
+- **Rare bodies:** three or more Earth-like worlds or six or more water
+  worlds in one system; Earth-like moons; ringed Earth-like, water and
+  ammonia worlds; terraformable metal-rich bodies; water giants and helium
+  gas giants; moons of moons of moons; arriving at a planet.
+- **Stars:** black holes, neutron stars, white dwarfs, Wolf-Rayet, carbon and
+  giant stars; ringed stars; two stars nearly touching; close second stars.
+- **Other sights:**
+  - oxygen-, water- and helium-atmosphere landables;
+  - ringed, large, tiny and fast-spinning landables;
+  - black lava worlds;
+  - gas giants with life.
 
 ### Build for a purpose
 Choose a **System purpose** to rank systems by how well they suit a
@@ -173,9 +211,13 @@ searches run on your connection, so it gets better the more you use it.
 ### Kind to the services it uses
 EDCS keeps the full system data it downloads from Spansh in a cache on your
 computer for 14 days, so running a search again in the same area fetches far
-less (a repeat direct search makes about a third of the requests). Claim
-status is never taken from the cache: it's always checked live. **Refresh
-live** always fetches fresh data. The cache is kept under 50 MB by dropping
+less. Claim status is never taken from the cache: the top results are always
+re-checked live, from the same full system data, so a system that was just
+downloaded for scoring needs no second request. **Refresh live** always
+fetches fresh data. Must-haves that come down to a kind of body (Earth-like,
+water and ammonia worlds, kinds of star and gas giant, a close second star)
+are filtered in Spansh's system search, with no separate body search; the
+others start from the rarest thing they need. The cache is kept under 50 MB by dropping
 the systems you haven't used for longest; **About** shows its size and can
 clear it.
 

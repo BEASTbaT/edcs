@@ -5,8 +5,9 @@
 Main endpoints:
   * POST /api/systems/search  -- coarse search for claimable candidate systems
   * POST /api/bodies/search   -- systems that have a must-have body (features.py)
-  * GET  /api/dump/<id64>     -- full system record (rings, signals, landable, ...)
-  * GET  /api/system/<id64>   -- near-live record, for claim re-checks
+  * GET  /api/dump/<id64>     -- full system record (rings, signals, landable,
+                                 stations, ...): bodies for scoring, and the
+                                 live claim re-checks
 """
 
 from __future__ import annotations
@@ -152,7 +153,7 @@ class PickResult:
     """Systems that have every must-have pick, from Spansh's body search."""
 
     def __init__(self) -> None:
-        # system name -> pick key -> matching body names
+        # system name -> body search (features.body_searches) -> body names
         self.systems: dict[str, dict[str, list[str]]] = {}
         self.capped: list[str] = []   # picks cut to the nearest BODY_SCAN_CAP bodies
 
@@ -222,20 +223,22 @@ def systems_with(picks: list[str], reference: str, radius: float,
                  cancel_event: threading.Event | None = None,
                  progress=None) -> PickResult:
     """Systems within ``radius`` of ``reference`` that have a body matching
-    every pick. The rarest pick is paged through first; each other pick is
-    then searched only among the systems found so far (Spansh's body search
-    takes a list of system names), unless paging through it whole is
-    cheaper. ``progress(done, total)`` counts requests."""
+    every body search of every pick (features.body_searches: most picks have
+    one, some need two different bodies in the same system, and some need
+    several matching bodies). The rarest search is paged through first; each
+    other one is then searched only among the systems found so far (Spansh's
+    body search takes a list of system names), unless paging through it
+    whole is cheaper. ``progress(done, total)`` counts requests."""
     result = PickResult()
-    keys = [k for k in dict.fromkeys(picks) if k in features.PICKS]
-    if not keys:
+    units = {unit: (filters, need) for unit, _key, filters, need in features.body_searches(picks)}
+    if not units:
         return result
 
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
     done = 0
-    expected = len(keys)
+    expected = len(units)
 
     def tick() -> None:
         nonlocal done
@@ -247,14 +250,18 @@ def systems_with(picks: list[str], reference: str, radius: float,
         for body in data.get("results", []):
             into.setdefault(body["system_name"], []).append(body.get("name", "?"))
 
-    # One page of each pick: the counts tell which is rarest.
+    def enough(found: dict[str, list[str]], unit: str) -> dict[str, list[str]]:
+        need = units[unit][1]
+        return {name: bodies for name, bodies in found.items() if len(bodies) >= need}
+
+    # One page of each search: the counts tell which is rarest.
     first: dict[str, dict] = {}
-    for key in keys:
+    for unit, (filters, _need) in units.items():
         if cancelled():
             return result
-        first[key] = _body_page(features.PICKS[key].filters, reference, radius, 0)
+        first[unit] = _body_page(filters, reference, radius, 0)
         tick()
-    order = sorted(keys, key=lambda k: first[k].get("count", 0))
+    order = sorted(units, key=lambda u: first[u].get("count", 0))
 
     lead = order[0]
     count = first[lead].get("count", 0)
@@ -264,29 +271,29 @@ def systems_with(picks: list[str], reference: str, radius: float,
     for page in range(1, _pages(count)):
         if cancelled():
             return result
-        data = _body_page(features.PICKS[lead].filters, reference, radius, page)
+        data = _body_page(units[lead][0], reference, radius, page)
         collect(data, found)
         tick()
         if not data.get("results"):
             break
     if count > BODY_SCAN_CAP:
-        result.capped.append(lead)
-    systems = {name: {lead: bodies} for name, bodies in found.items()}
+        result.capped.append(lead.split("#")[0])
+    systems = {name: {lead: bodies} for name, bodies in enough(found, lead).items()}
 
-    for key in order[1:]:
+    for unit in order[1:]:
         if cancelled() or not systems:
             break
-        pick = features.PICKS[key]
-        count = first[key].get("count", 0)
+        filters = units[unit][0]
+        count = first[unit].get("count", 0)
         chunks = -(-len(systems) // NAME_CHUNK)
         matched: dict[str, list[str]] = {}
         if count <= BODY_SCAN_CAP and _pages(count) - 1 <= chunks:
             expected += _pages(count) - 1
-            collect(first[key], matched)
+            collect(first[unit], matched)
             for page in range(1, _pages(count)):
                 if cancelled():
                     return result
-                collect(_body_page(pick.filters, reference, radius, page), matched)
+                collect(_body_page(filters, reference, radius, page), matched)
                 tick()
         else:
             expected += chunks
@@ -294,17 +301,18 @@ def systems_with(picks: list[str], reference: str, radius: float,
             for i in range(0, len(names), NAME_CHUNK):
                 if cancelled():
                     return result
-                filters = {**pick.filters, "system_name": {"value": names[i:i + NAME_CHUNK]}}
+                chunk = {**filters, "system_name": {"value": names[i:i + NAME_CHUNK]}}
                 page = 0
                 while True:
-                    data = _body_page(filters, reference, radius, page)
+                    data = _body_page(chunk, reference, radius, page)
                     collect(data, matched)
                     tick()
                     if (page + 1) * BODY_PAGE >= data.get("count", 0) or not data.get("results"):
                         break
                     page += 1
                     expected += 1
-        systems = {name: {**got, key: matched[name]}
+        matched = enough(matched, unit)
+        systems = {name: {**got, unit: matched[name]}
                    for name, got in systems.items() if name in matched}
     result.systems = systems
     return result
@@ -320,6 +328,7 @@ def search_candidates(
     progress=None,
     populated_ly: tuple[float, float] = (0.0, CLAIM_RANGE_LY),
     names: list[str] | None = None,
+    body_filters: list[dict] | None = None,
 ) -> list[dict]:
     """Return raw search hits for claimable systems near ``reference_system``.
 
@@ -333,14 +342,16 @@ def search_candidates(
     permit required, within CLAIM_RANGE_LY of an inhabited system, and free
     of stations (fleet carriers excepted) and faction presence. With
     ``names`` (systems that have the must-have picks, see systems_with) only
-    those systems are considered.
+    those systems are considered. Each of ``body_filters`` (see
+    features.system_filters) must match a body of the system.
     Sorted by body count descending so the richest systems come first.
     """
     if names is not None:
         return _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
-                             max_results, cancel_event, progress, populated_ly, names)
+                             max_results, cancel_event, progress, populated_ly, names,
+                             body_filters)
     payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
-                                 max_bodies, populated_ly)
+                                 max_bodies, populated_ly, body_filters)
     results: list[dict] = []
     scanned = 0
     max_scan = max(max_results * 20, 2000)  # pagination safety cap
@@ -379,7 +390,7 @@ def _search_page(payload: dict) -> tuple[list[dict], int]:
 
 def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
                   max_results, cancel_event, progress, populated_ly,
-                  names: list[str]) -> list[dict]:
+                  names: list[str], body_filters: list[dict] | None = None) -> list[dict]:
     """search_candidates restricted to ``names``, a chunk at a time."""
     names = sorted(set(names))
     results: list[dict] = []
@@ -387,7 +398,7 @@ def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
         if cancel_event is not None and cancel_event.is_set():
             break
         payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
-                                     max_bodies, populated_ly)
+                                     max_bodies, populated_ly, body_filters)
         payload["filters"]["name"] = {"value": names[i:i + NAME_CHUNK]}
         while True:
             page_hits, count = _search_page(payload)
@@ -402,8 +413,9 @@ def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
 
 
 def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies: int,
-                       max_bodies: int, populated_ly: tuple[float, float]) -> dict:
-    return {
+                       max_bodies: int, populated_ly: tuple[float, float],
+                       body_filters: list[dict] | None = None) -> dict:
+    payload = {
         "filters": {
             # NB: no is_colonised/is_being_colonised here — see
             # is_truly_unclaimed for why they must be checked client-side.
@@ -423,6 +435,11 @@ def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies
         "page": 0,
         "reference_system": reference_system,
     }
+    if body_filters:
+        # Each entry must match one body; Spansh ANDs the entries (checked
+        # 2026-12-13: Earth-like 22 systems, water world 368, both 11).
+        payload["filters"]["bodies"] = [dict(f) for f in body_filters]
+    return payload
 
 
 def neighbours(system: str, radius_ly: float = CLAIM_RANGE_LY, size: int = 100) -> list[dict]:
@@ -479,13 +496,15 @@ def resolve_system_names(id64s: list[int]) -> dict[int, str]:
     return names
 
 
-def fetch_system_dump(id64: int, fresh: bool = False) -> dict:
+def fetch_system_dump(id64: int, fresh: bool = False,
+                      max_age: float | None = None) -> dict:
     """Full system record with per-body rings, signals, landability, etc.
-    Served from the disk cache (dumpcache.py) when it holds a recent copy,
-    unless ``fresh``. Only the bodies are used, so a cached copy never
-    hides a claim: claim status comes from the live checks."""
+    Served from the disk cache (dumpcache.py) when it holds a copy younger
+    than ``max_age`` seconds (default: the cache's 14 days), unless
+    ``fresh``. Scoring only reads the bodies from it, so a cached copy never
+    hides a claim: claim status comes from the live checks below."""
     if not fresh:
-        cached = dumpcache.get(id64)
+        cached = dumpcache.get(id64, max_age=max_age)
         if cached is not None:
             return cached
     _throttled_wait(0.15)
@@ -503,19 +522,21 @@ def fetch_dumps_parallel(
     progress=None,
     workers: int = 4,
     fresh: bool = False,
+    max_age: float | None = None,
 ) -> dict[int, dict]:
-    """Fetch several system dumps concurrently, cached ones first (unless
-    ``fresh``). Failures are skipped."""
+    """Fetch several system dumps concurrently, cached ones (younger than
+    ``max_age``) first, unless ``fresh``. Failures are skipped."""
     dumps: dict[int, dict] = {}
     if not fresh:
-        for id64 in id64s:
-            cached = dumpcache.get(id64)
+        for id64 in dict.fromkeys(id64s):
+            cached = dumpcache.get(id64, max_age=max_age)
             if cached is not None:
                 dumps[id64] = cached
-    missing = [i for i in id64s if i not in dumps]
+    missing = [i for i in dict.fromkeys(id64s) if i not in dumps]
+    total = len(dumps) + len(missing)
     done = len(dumps)
     if progress and done:
-        progress(done, len(id64s))
+        progress(done, total)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fetch_system_dump, i, True): i for i in missing}
         for fut in concurrent.futures.as_completed(futures):
@@ -530,25 +551,93 @@ def fetch_dumps_parallel(
             except Exception:
                 pass  # skip systems Spansh can't serve; scoring handles absence
             if progress:
-                progress(done, len(id64s))
+                progress(done, total)
     return dumps
 
 
 # --------------------------------------------------------------- live check --
 # /systems/search answers from an index that can trail the live record by
-# about an hour (measured 2026-12-06: same systems, updated_at ~1 h older in
-# search than in /system/<id64>). /system/<id64> is near-live and carries the
-# claim flags, so the final candidates are re-checked against it. /dump/<id64>
-# is live too but has no is_being_colonised flag and can miss the
-# colonisation ship, so it can't stand in for this.
+# about an hour (measured 2026-12-06), so the final candidates are re-checked
+# against /dump/<id64>, which is live. Spansh builds its /system/<id64> record
+# from the same dump and calculates the extra fields, so /system costs Spansh
+# more and tells us nothing more (confirmed by Spansh's maintainer,
+# 2026-12-13). In a dump, stations on a known body sit under that body's
+# "stations"; only the others are in the top-level list.
+#
+# Spansh sets is_colonised / is_being_colonised station by station from the
+# market ID (rule from Spansh's maintainer, 2026-12-13): original game
+# stations and megaships clear both; once a system is colonised later
+# stations are skipped; 4.2e9 and up marks it colonised; 3.95e9-4.0e9 (the
+# colonisation ship and construction sites) marks it being colonised. Order
+# matters, and Spansh's order isn't published: stations on bodies first, then
+# the top-level list, matched /system on 36 of 36 systems (2026-12-13; the
+# other order matched 32). Stations, population, factions, allegiance and
+# date matched on all 36.
 
-def fetch_live_record(id64: int) -> dict:
-    _throttled_wait(0.15)
-    resp = _session.get(f"{BASE_URL}/system/{id64}", timeout=30)
-    if resp.status_code != 200:
-        raise SpanshError(f"Spansh system lookup failed for {id64} "
-                          f"(HTTP {resp.status_code})")
-    return resp.json()["record"]
+LIVE_REUSE_S = 120.0   # a dump fetched this recently counts as live
+
+# Fields a live record replaces on a search hit. needs_permit isn't in the
+# dump, so the hit's value stands.
+LIVE_CLAIM_FIELDS = ("is_colonised", "is_being_colonised", "population",
+                     "controlling_minor_faction", "minor_faction_presences",
+                     "stations", "allegiance", "updated_at")
+
+
+def dump_stations(dump: dict) -> list[dict]:
+    """Every station in a dump: those on bodies, then the top-level list."""
+    found = []
+    for body in dump.get("bodies") or []:
+        found += body.get("stations") or []
+    return found + list(dump.get("stations") or [])
+
+
+def colonisation_flags(market_ids: list[int | None]) -> tuple[bool, bool]:
+    """(is_colonised, is_being_colonised) from station market IDs, in order,
+    as Spansh works them out."""
+    colonised = being = False
+    for m in market_ids:
+        if m is None:
+            continue
+        if 128_000_000 <= m < 3_600_000_000 or 3_780_000_000 <= m < 3_930_000_000:
+            colonised = being = False
+        elif not colonised:
+            if m >= 4_200_000_000:
+                colonised = True
+            elif 3_950_000_000 <= m < 4_000_000_000:
+                being = True
+    return colonised, being
+
+
+def claim_record(dump: dict) -> dict:
+    """The claim fields of a dump, named as in Spansh's search results.
+    Flags are only present when set, as in Spansh's own records."""
+    stations = [{"name": s.get("name"), "type": s.get("type"), "market_id": s.get("id")}
+                for s in dump_stations(dump)]
+    record = {
+        "id64": dump.get("id64"),
+        "name": dump.get("name", ""),
+        "population": dump.get("population") or 0,
+        "allegiance": dump.get("allegiance"),
+        "stations": stations,
+        "updated_at": dump.get("date", ""),
+    }
+    faction = (dump.get("controllingFaction") or {}).get("name")
+    if faction:
+        record["controlling_minor_faction"] = faction
+    if dump.get("factions"):
+        record["minor_faction_presences"] = dump["factions"]
+    colonised, being = colonisation_flags([s["market_id"] for s in stations])
+    if colonised:
+        record["is_colonised"] = True
+    if being:
+        record["is_being_colonised"] = True
+    return record
+
+
+def fetch_live_record(id64: int, max_age: float = LIVE_REUSE_S) -> dict:
+    """Live claim fields for one system, from a dump no older than
+    ``max_age`` seconds (fetched fresh otherwise)."""
+    return claim_record(fetch_system_dump(id64, max_age=max_age))
 
 
 def fetch_live_records(
@@ -556,31 +645,13 @@ def fetch_live_records(
     cancel_event: threading.Event | None = None,
     progress=None,
     workers: int = 4,
+    max_age: float = LIVE_REUSE_S,
 ) -> dict[int, dict]:
-    """Live records for several systems. Failures are skipped."""
-    records: dict[int, dict] = {}
-    unique = list(dict.fromkeys(id64s))
-    done = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch_live_record, i): i for i in unique}
-        for fut in concurrent.futures.as_completed(futures):
-            done += 1
-            if cancel_event is not None and cancel_event.is_set():
-                for f in futures:
-                    f.cancel()
-                break
-            try:
-                records[futures[fut]] = fut.result()
-            except Exception:
-                pass  # unchecked is not the same as claimed
-            if progress:
-                progress(done, len(unique))
-    return records
-
-
-LIVE_CLAIM_FIELDS = ("is_colonised", "is_being_colonised", "population",
-                     "controlling_minor_faction", "minor_faction_presences",
-                     "stations", "needs_permit", "allegiance", "updated_at")
+    """Live claim fields for several systems. Dumps fetched in the last
+    ``max_age`` seconds (say, for scoring just now) are reused. Failures are
+    skipped: unchecked is not the same as claimed."""
+    dumps = fetch_dumps_parallel(id64s, cancel_event, progress, workers, max_age=max_age)
+    return {i: claim_record(d) for i, d in dumps.items()}
 
 
 def claim_problem(record: dict) -> str:
@@ -604,7 +675,9 @@ def claim_problem(record: dict) -> str:
 
 
 def overlay_live(hit: dict, record: dict | None) -> dict:
-    """A search hit with its claim fields replaced by the live record's."""
+    """A search hit with its claim fields replaced by the live record's.
+    Fields the live record doesn't carry (permit, landmarks) keep the hit's
+    values."""
     if not record:
         return hit
     merged = dict(hit)

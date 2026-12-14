@@ -150,5 +150,72 @@ class ClaimProblemTest(unittest.TestCase):
         self.assertIs(spansh.overlay_live(hit, None), hit)
 
 
+class DumpClaimTest(unittest.TestCase):
+    """Claim status read from /dump/<id64>, shaped like Synuefe QL-V b35-1
+    (2026-12-13): the colonisation ship sits under its body, not in the
+    top-level station list."""
+
+    def dump(self, **extra):
+        return {"id64": 7, "name": "Synuefe QL-V b35-1", "population": 0,
+                "allegiance": None, "date": "2026-11-30T13:33:45Z", "stations": [],
+                "bodies": [{"name": "Synuefe QL-V b35-1 2 a", "stations": [
+                    {"name": "System Colonisation Ship", "type": "Planetary Outpost",
+                     "id": 3966867458}]}],
+                **extra}
+
+    def test_stations_on_bodies_count(self):
+        rec = spansh.claim_record(self.dump())
+        self.assertEqual([s["market_id"] for s in rec["stations"]], [3966867458])
+        self.assertTrue(rec["is_being_colonised"])
+        self.assertEqual(rec["updated_at"], "2026-11-30T13:33:45Z")
+        self.assertIn("claimed", spansh.claim_problem(rec))
+
+    def test_empty_system_with_a_carrier_is_claimable(self):
+        rec = spansh.claim_record(self.dump(
+            bodies=[], stations=[{"name": "T2Y-G9F", "type": "Drake-Class Carrier", "id": 1}]))
+        self.assertNotIn("is_being_colonised", rec)
+        self.assertNotIn("controlling_minor_faction", rec)
+        self.assertEqual(spansh.claim_problem(rec), "")
+
+    def test_factions(self):
+        rec = spansh.claim_record(self.dump(
+            bodies=[], controllingFaction={"name": "The Northern Culture"},
+            factions=[{"name": "The Northern Culture", "influence": 0.6}]))
+        self.assertEqual(rec["controlling_minor_faction"], "The Northern Culture")
+        self.assertEqual(spansh.claim_problem(rec), "a faction is present")
+
+    def test_colonisation_flags_follow_market_ids_in_order(self):
+        flags = spansh.colonisation_flags
+        self.assertEqual(flags([3966867458]), (False, True))              # colonisation ship
+        self.assertEqual(flags([3956936450, 4391336707]), (True, True))   # ship, then a port
+        # A colony port first: the construction sites after it don't count
+        # (Synuefe OU-M d8-19, 2026-12-13).
+        self.assertEqual(flags([4378182403, 3960424706]), (True, False))
+        self.assertEqual(flags([3966867458, 3228000000]), (False, False))  # game station clears
+        self.assertEqual(flags([3700642560]), (False, False))              # fleet carrier
+        self.assertEqual(flags([None]), (False, False))
+
+    def test_body_stations_come_first(self):
+        rec = spansh.claim_record(self.dump(stations=[
+            {"name": "Orbital Construction Site: X", "type": "Space Construction Depot",
+             "id": 3960424706}],
+            bodies=[{"name": "B 1", "stations": [
+                {"name": "Sisters Installation", "type": "Outpost", "id": 4378182403}]}]))
+        self.assertTrue(rec["is_colonised"])
+        self.assertNotIn("is_being_colonised", rec)
+
+    def test_overlay_keeps_what_the_dump_lacks(self):
+        live = spansh.claim_record(self.dump(bodies=[]))
+        hit = {"id64": 7, "name": "X", "needs_permit": True, "is_colonised": True,
+               "is_being_colonised": True}
+        merged = spansh.overlay_live(hit, live)
+        self.assertTrue(merged["needs_permit"])
+        self.assertNotIn("is_colonised", merged)         # live record decides
+        self.assertNotIn("is_being_colonised", merged)
+        landmark = {"id64": 7, "name": "X", "bodies": [
+            {"name": "X 1", "landmarks": [{"subtype": "Crashed Ship"}]}]}
+        self.assertIn("crashed ship", spansh.claim_problem(spansh.overlay_live(landmark, live)))
+
+
 if __name__ == "__main__":
     unittest.main()

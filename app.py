@@ -22,7 +22,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from tkinter import messagebox, simpledialog, ttk
 
 import requests
@@ -294,15 +294,18 @@ class App(tk.Tk):
                        foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
                        activeforeground="#ffd9b3", selectcolor=theme.ACCENT,
                        disabledforeground=theme.FAINT, borderwidth=0)
-        group = None
+        submenus: dict[str, tk.Menu] = {}
+        sizes = Counter(p.group for p in features.PICKS.values())
         for key, pick in features.PICKS.items():
-            if pick.group != group:
-                if group is not None:
-                    menu.add_separator()
-                menu.add_command(label=pick.group.upper(), state="disabled")
-                group = pick.group
-            menu.add_checkbutton(label=pick.label, variable=self.pick_vars[key],
-                                 command=self._on_picks_change)
+            sub = menu if sizes[pick.group] == 1 else submenus.get(pick.group)
+            if sub is None:
+                sub = submenus[pick.group] = tk.Menu(
+                    menu, tearoff=False, background=theme.SURFACE_2, foreground=theme.TEXT,
+                    activebackground=theme.ACCENT_DIM, activeforeground="#ffd9b3",
+                    selectcolor=theme.ACCENT, borderwidth=0)
+                menu.add_cascade(label=pick.group, menu=sub)
+            sub.add_checkbutton(label=pick.label, variable=self.pick_vars[key],
+                                command=self._on_picks_change)
         menu.add_separator()
         menu.add_command(label="Clear all", command=self._clear_picks)
         self.picks_btn["menu"] = menu
@@ -712,7 +715,8 @@ class App(tk.Tk):
                      max_bridges: int, picks: list[str]) -> list[tuple[str, float]]:
         limit = PURPOSE_DETAIL_LIMIT if purpose != purposes.NONE_KEY else DETAIL_FETCH_LIMIT
         plan = [("lookup", 1)]
-        plan += [("picks", 2 * len(picks))] if picks else []
+        searches = features.body_searches(picks)
+        plan += [("picks", 2 * len(searches))] if searches else []
         plan += [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
                  ("recheck", RECHECK_LIMIT)]
         if mode == MODE_BRIDGE:
@@ -743,11 +747,14 @@ class App(tk.Tk):
             hop = spansh.CLAIM_RANGE_LY
             spansh.load_surface_sites(ref, radius + (hop * (max_bridges + 1) if bridge else 0))
             names = picked = None
-            if picks:
-                q.put(("phase", "picks", 2 * len(picks)))
-                wanted = " + ".join(features.SHORT[k] for k in picks)
+            # Picks the systems search can filter on go into it directly;
+            # the rest need a body search first, which yields system names.
+            sys_picks, body_picks = features.split_picks(picks)
+            if body_picks:
+                q.put(("phase", "picks", 2 * len(features.body_searches(body_picks))))
+                wanted = " + ".join(features.SHORT[k] for k in body_picks)
                 q.put(("status", f"Finding systems with: {wanted}"))
-                picked = spansh.systems_with(picks, ref, radius,
+                picked = spansh.systems_with(body_picks, ref, radius,
                                              cancel_event=self.cancel_event,
                                              progress=progress)
                 names = list(picked.systems)
@@ -758,8 +765,12 @@ class App(tk.Tk):
                     q.put(("done", f"No system within {radius:g} LY has all of: "
                                    f"{wanted}. Widen the radius or untick a must-have."))
                     return
-                q.put(("status", f"{len(names)} systems have {wanted}. Checking which "
+                have = "might have" if features.confirmed_picks(body_picks) else "have"
+                q.put(("status", f"{len(names)} systems {have} {wanted}. Checking which "
                                  f"are {noun}"))
+            elif sys_picks:
+                wanted = " + ".join(features.SHORT[k] for k in sys_picks)
+                q.put(("status", f"Searching Spansh for {noun} near {ref} with: {wanted}"))
             else:
                 q.put(("status", f"Searching Spansh for {noun} near {ref}"))
             q.put(("phase", "search", max_results))
@@ -769,14 +780,17 @@ class App(tk.Tk):
                 progress=progress,
                 populated_ly=(hop, hop * (max_bridges + 1)) if bridge else (0.0, hop),
                 names=names,
+                body_filters=features.system_filters(picks),
             )
             if self.cancel_event.is_set():
                 q.put(("done", "Search cancelled."))
                 return
             if not hits:
                 more = " or raise max bridges" if bridge else ""
-                extra = (f" {len(names)} systems have your must-haves, but none of them "
-                         f"are {noun}." if names else "")
+                also = (" with " + " + ".join(features.SHORT[k] for k in sys_picks)
+                        if sys_picks and names else "")
+                extra = (f" {len(names)} systems {have} {wanted}, but none of them "
+                         f"are {noun}{also}." if names else "")
                 q.put(("done", f"No systems matched.{extra} Widen the radius, lower min "
                                f"bodies, untick a must-have{more}."))
                 return
@@ -804,6 +818,11 @@ class App(tk.Tk):
             )
             scored, kept_hits = [], []
             unfit = unchecked = 0
+            # Must-haves only a full record can decide (see features.Pick):
+            # the searches found systems that might have them; keep the ones
+            # whose full record shows them.
+            confirm = features.confirmed_picks(picks)
+            prelim, unconfirmed, lacking = features.keep_confirmed(picks, prelim, dumps)
             for hit in prelim:
                 dump = dumps.get(hit["id64"])
                 score = scoring.score_system(hit, dump)
@@ -812,7 +831,7 @@ class App(tk.Tk):
                 if picks:
                     score.picks_found = (
                         features.found_in(picks, score.name, dump.get("bodies", []))
-                        if dump else picked.found(score.name, picks))
+                        if dump else self._picks_from_search(picks, score.name, hit, picked))
                 if use_purpose:
                     fit = purposes.evaluate(purpose, dump) if dump else None
                     score.purpose = fit
@@ -830,6 +849,12 @@ class App(tk.Tk):
             q.put(("hidden", unfit if hide_unfit else 0, unchecked if hide_unfit else 0))
 
             summary = f"{len(hits)} candidates, {len(dumps)} fully scored"
+            if confirm:
+                wanted = " + ".join(features.SHORT[k] for k in confirm)
+                summary += f", {len(dumps) - lacking} have {wanted}"
+                if unconfirmed:
+                    summary += (f" ({unconfirmed} more candidates weren't checked; "
+                                f"narrow the radius to check them)")
             if picked and picked.capped:
                 summary = (f"{summary} (a must-have is very common here, so only the "
                            f"nearest {spansh.BODY_SCAN_CAP:,} matching bodies were used)")
@@ -842,10 +867,10 @@ class App(tk.Tk):
 
             rankable = [x for x in scored if x.purpose_checked]
             top = sorted(rankable, key=lambda x: x.base_score, reverse=True)[:RECHECK_LIMIT]
-            claimed, text = self._live_check(top)
+            hit_by_id = {h["id64"]: h for h in kept_hits}
+            claimed, text = self._live_check(top, hit_by_id)
             summary += text
             if bridge and not self.cancel_event.is_set():
-                hit_by_id = {h["id64"]: h for h in kept_hits}
                 text, plans = self._plan_best_first(
                     [x for x in rankable if x.id64 not in claimed], hit_by_id, max_bridges)
                 summary += text
@@ -859,10 +884,13 @@ class App(tk.Tk):
             q.put(("error", neterrors.message(exc)))
 
 
-    def _live_check(self, scores: list[scoring.SystemScore]) -> tuple[set[int], str]:
+    def _live_check(self, scores: list[scoring.SystemScore],
+                    hit_by_id: dict[int, dict]) -> tuple[set[int], str]:
         """Re-check ``scores`` against Spansh's live records (the search index
-        can trail them by about an hour). Runs in the worker thread; returns
-        the id64s that turned out to be claimed and a summary fragment."""
+        can trail them by about an hour). The live fields are laid over each
+        system's search hit, which keeps what the live record lacks (permit,
+        landmarks). Runs in the worker thread; returns the id64s that turned
+        out to be claimed and a summary fragment."""
         q = self.msg_queue
         if not scores:
             return set(), ""
@@ -878,7 +906,7 @@ class App(tk.Tk):
             rec = records.get(x.id64)
             if rec is None:
                 continue
-            why = spansh.claim_problem(rec)
+            why = spansh.claim_problem(spansh.overlay_live(hit_by_id.get(x.id64) or rec, rec))
             if why:
                 claimed.add(x.id64)
             q.put(("live", str(x.id64), why, rec.get("updated_at", "")))
@@ -985,7 +1013,7 @@ class App(tk.Tk):
         q = self.msg_queue
         try:
             self._load_sites_for_query(max_bridges)
-            claimed, _text = self._live_check(scores)
+            claimed, _text = self._live_check(scores, hit_by_id)
             plans = {i: p for i, p in plans.items() if int(i) not in claimed}
             replanned = self._check_bridges(plans, hit_by_id, max_bridges) if plans else ""
             found = (f"{len(claimed)} claimed since" if claimed
@@ -1014,6 +1042,20 @@ class App(tk.Tk):
                                           float(query.get("radius") or 0) + extra)
         except (spansh.SpanshError, requests.RequestException, ValueError):
             pass
+
+    @staticmethod
+    def _picks_from_search(picks: list[str], name: str, hit: dict,
+                           picked: spansh.PickResult | None) -> list[tuple[str, list[str]]]:
+        """Must-have matches for a system that has no full record: from the
+        body search, or from the search hit's bodies for picks the systems
+        search filtered on (its bodies carry subtype, type and distance)."""
+        out = []
+        for key in picks:
+            if picked is not None and not features.PICKS[key].in_systems_search:
+                out += picked.found(name, [key])
+            else:
+                out += features.found_in([key], name, hit.get("bodies") or [])
+        return out
 
     def _score_one(self, hit: dict, dump: dict | None, purpose: str,
                    pop_name: str) -> scoring.SystemScore:
@@ -1057,7 +1099,7 @@ class App(tk.Tk):
             if self.cancel_event.is_set():
                 q.put(("done", "Stopped."))
                 return
-            claimed, _text = self._live_check([score])
+            claimed, _text = self._live_check([score], {hit["id64"]: hit})
             status = (f"{name} isn't claimable" if claimed
                       else f"{name} looked up and checked live")
             npd = hit.get("nearest_populated_distance") or 0.0
@@ -1111,7 +1153,8 @@ class App(tk.Tk):
             for _iid, hit, _n in targets:
                 self._live.pop(hit["id64"], None)
             claimed, _text = self._live_check(
-                fresh or [self.results[i] for i, _h, _n in targets])
+                fresh or [self.results[i] for i, _h, _n in targets],
+                {hit["id64"]: hit for _i, hit, _n in targets})
             replanned = ""
             live_plans = {i: p for i, p in plans.items() if int(i) not in claimed}
             if live_plans:

@@ -10,6 +10,7 @@ The value lists come from Spansh's /api/bodies/field_values/<field>.
 
 from __future__ import annotations
 
+import math
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable
@@ -73,6 +74,20 @@ CLOSE_STAR_LS = 500.0     # a second star this close to arrival counts as close
 LARGE_LANDABLE_KM = 6000.0  # Raven Colonial's top size tier for surface slots
 
 
+BROWN_DWARFS = [s for s in STAR_SUBTYPES if "Brown dwarf" in s]
+GIANT_STARS = [s for s in STAR_SUBTYPES if "giant" in s]
+CARBON_STARS = ["C Star", "CJ Star", "CN Star", "MS-type Star", "S-type Star"]
+BLACK_HOLES = [s for s in STAR_SUBTYPES if "Black Hole" in s]
+WHITE_DWARFS = [s for s in STAR_SUBTYPES if "White Dwarf" in s]
+WOLF_RAYETS = [s for s in STAR_SUBTYPES if "Wolf-Rayet" in s]
+RINGABLE_STARS = [s for s in STAR_SUBTYPES if "Brown dwarf" not in s and "T Tauri" not in s]
+THICK_ATMOSPHERES = [a for a in ATMOSPHERES if "thick" in a.lower()]
+HELIUM_ATMOSPHERES = [a for a in ATMOSPHERES if "Helium" in a]
+LIFE_GIANTS = ["Gas giant with ammonia-based life", "Gas giant with water-based life"]
+HELIUM_GIANTS = ["Helium gas giant", "Helium-rich gas giant"]
+TERRAFORMING = ("Terraformable", "Terraforming", "Terraformed", "Candidate for terraforming")
+
+
 # ------------------------------------------------------ body record tests --
 def _sub(b: dict) -> str:
     return b.get("subType") or b.get("subtype") or ""
@@ -108,14 +123,247 @@ def _close_star(b: dict) -> bool:
     return _is_star(b) and 1.0 <= _arrival(b) <= CLOSE_STAR_LS
 
 
+# ---------------------------------------------------------- orbit views --
+# Several sights are views from a landable body, worked out from the orbit:
+# Spansh gives semiMajorAxis in AU, radius in km, ring radii in metres
+# (Saturn's rings end at 140,180,000), and solarRadius in solar radii. Planets that share a barycentre each give their
+# distance from it, so the pair's separation is the sum (checked against
+# Kepler's law on 8 pairs, 2026-12-14). Rules for ring views, sun-grazers,
+# nested moons and ringed stars follow EDAstro's published list scripts.
+AU_KM = 149_597_870.7
+SUN_RADIUS_KM = 695_700.0
+SKY_PLANET_DEG = 30.0      # a planet this wide in the sky dominates the view
+SKY_WORLD_DEG = 1.0        # twice the Moon seen from Earth
+SKY_STAR_DEG = 20.0
+RING_VIEW_TILT_DEG = 10.0  # orbit tilted this far from the rings shows their face
+SUN_GRAZE_RADII = 10.0     # closest approach within this many star radii
+TOUCHING_STARS = 1.0       # gap between two stars at most this many times their radii
+TINY_LANDABLE_KM = 190.0
+FAST_SPIN_DAYS = 0.11      # about 2.6 hours
+
+
+class _System:
+    """Lookups a sight needs beyond the body itself."""
+
+    def __init__(self, bodies: list[dict]):
+        self.by_id = {b.get("bodyId"): b for b in bodies if b.get("bodyId") is not None}
+        self.pairs: dict[int, list[dict]] = {}
+        for b in bodies:
+            null = _parent_id(b, "Null")
+            if null is not None and b.get("type") in ("Planet", "Star"):
+                self.pairs.setdefault(null, []).append(b)
+
+    def parent(self, b: dict, kind: str) -> dict | None:
+        pid = _parent_id(b, kind)
+        return self.by_id.get(pid) if pid is not None else None
+
+    def partner(self, b: dict) -> dict | None:
+        """The other body of a two-body barycentre of the same type."""
+        pair = self.pairs.get(_parent_id(b, "Null"), [])
+        if len(pair) != 2 or pair[0].get("type") != pair[1].get("type"):
+            return None
+        return next((p for p in pair if p is not b), None)
+
+
+def _parent_id(b: dict, kind: str) -> int | None:
+    parents = b.get("parents") or []
+    return parents[0].get(kind) if parents and isinstance(parents[0], dict) else None
+
+
+def _angle(radius_km: float, centre_km: float, own_radius_km: float = 0.0) -> float:
+    """Degrees of sky a sphere fills, seen from the nearest point of a body
+    whose centre is ``centre_km`` from the sphere's."""
+    gap = centre_km - own_radius_km
+    if radius_km <= 0:
+        return 0.0
+    if gap <= radius_km:
+        return 180.0
+    return math.degrees(2 * math.asin(radius_km / gap))
+
+
+def _deg(a: float) -> str:
+    return f"{a:.1f}°" if a < 10 else f"{a:.0f}°"
+
+
+def _parent_sky(b: dict, ctx: _System) -> tuple[dict, float] | None:
+    """(parent planet, degrees it fills) for a moon of a planet."""
+    p = ctx.parent(b, "Planet")
+    sma = b.get("semiMajorAxis")
+    if not (p and sma and p.get("radius")):
+        return None
+    return p, _angle(p["radius"], sma * AU_KM, b.get("radius") or 0)
+
+
+def _world_in_sky(world: str) -> Callable[[dict, _System], str | None]:
+    def test(b, ctx):
+        sky = _landable(b) and _parent_sky(b, ctx)
+        if sky and _sub(sky[0]) == world and sky[1] >= SKY_WORLD_DEG:
+            return _deg(sky[1])
+        return None
+    return test
+
+
+def _planet_fixed(b: dict, ctx: _System) -> str | None:
+    sky = _landable(b) and b.get("rotationalPeriodTidallyLocked") and _parent_sky(b, ctx)
+    return _deg(sky[1]) if sky and sky[1] >= SKY_PLANET_DEG else None
+
+
+def _partner_fills_sky(b: dict, ctx: _System) -> str | None:
+    other = _landable(b) and b.get("type") == "Planet" and ctx.partner(b)
+    if not (other and other.get("radius") and b.get("semiMajorAxis") and other.get("semiMajorAxis")):
+        return None
+    a = _angle(other["radius"], (b["semiMajorAxis"] + other["semiMajorAxis"]) * AU_KM,
+               b.get("radius") or 0)
+    return _deg(a) if a >= SKY_PLANET_DEG else None
+
+
+def _huge_star(b: dict, ctx: _System) -> str | None:
+    star, sma = ctx.parent(b, "Star"), b.get("semiMajorAxis")
+    if not (_landable(b) and sma and star and star.get("solarRadius")):
+        return None
+    a = _angle(star["solarRadius"] * SUN_RADIUS_KM, sma * AU_KM, b.get("radius") or 0)
+    return _deg(a) if a >= SKY_STAR_DEG else None
+
+
+def _skims_star(b: dict, ctx: _System) -> bool:
+    e, sma, star = b.get("orbitalEccentricity") or 0, b.get("semiMajorAxis"), ctx.parent(b, "Star")
+    if not (_landable(b) and 0.8 < e < 1 and sma and star and star.get("solarRadius")):
+        return False
+    return sma * (1 - e) * AU_KM < SUN_GRAZE_RADII * star["solarRadius"] * SUN_RADIUS_KM
+
+
+def _ringed_parent(b: dict, ctx: _System) -> list[tuple[float, float]]:
+    """(inner, outer) radius in km of each ring of a landable moon's planet."""
+    p = _landable(b) and b.get("semiMajorAxis") and ctx.parent(b, "Planet")
+    return [((r.get("innerRadius") or 0) / 1000, r["outerRadius"] / 1000)
+            for r in (p or {}).get("rings") or [] if r.get("outerRadius")]
+
+
+def _inside_rings(b: dict, ctx: _System) -> bool:
+    orbit = (b.get("semiMajorAxis") or 0) * AU_KM
+    return any(inner <= orbit <= outer for inner, outer in _ringed_parent(b, ctx))
+
+
+def _rings_from_above(b: dict, ctx: _System) -> bool:
+    rings = _ringed_parent(b, ctx)
+    if not rings:
+        return False
+    inc = abs(b.get("orbitalInclination") or 0) % 180
+    tilt = abs(90 - abs(90 - inc))
+    orbit = b["semiMajorAxis"] * AU_KM
+    return tilt >= RING_VIEW_TILT_DEG and orbit <= 2 * max(outer for _inner, outer in rings)
+
+
+def _lit_by(b: dict, ctx: _System) -> dict | None:
+    """The star a body orbits: the first star in its parents chain. None
+    when it orbits a barycentre of stars, where which one lights it is
+    unclear."""
+    for p in b.get("parents") or []:
+        if not isinstance(p, dict):
+            return None
+        if "Star" in p:
+            return ctx.by_id.get(p["Star"])
+        if "Null" in p and any(_is_star(m) for m in ctx.by_id.values()
+                               if _parent_id(m, "Null") == p["Null"]):
+            return None
+    return None
+
+
+def _pink_water_world(b: dict, ctx: _System) -> str | None:
+    # A water world takes much of its colour from the light of its star.
+    # Confirmed in game 2026-12-14: Synuefe NU-M d8-21 3, lit only by an L9
+    # brown dwarf with a 378 atm argon-rich atmosphere, is properly pink,
+    # while water worlds under M1-M2 red dwarfs are not. Limited to thick
+    # atmospheres: Synuefe TC-R b38-1 C 1 (thin CO2, L4 dwarf) is only
+    # faintly pink, not worth the trip. Earth-like worlds under a brown
+    # dwarf (Synuefe WG-L a76-1 B 1, T6) are only slightly pink.
+    star = _lit_by(b, ctx) if _sub(b) == "Water world" else None
+    if star and "Brown dwarf" in _sub(star) and "thick" in _atmo(b).lower():
+        return f"{star.get('spectralClass') or _sub(star).split(' ')[0]} brown dwarf"
+    return None
+
+
+def _exotic_host(b: dict, ctx: _System) -> str | None:
+    star = _lit_by(b, ctx) if _landable(b) else None
+    sub = _sub(star) if star else ""
+    for marker, name in (("Black Hole", "black hole"), ("Neutron", "neutron star"),
+                         ("White Dwarf", "white dwarf")):
+        if marker in sub:
+            return name
+    return None
+
+
+def _touching_stars(b: dict, ctx: _System) -> bool:
+    other = _is_star(b) and ctx.partner(b)
+    if not (other and b.get("solarRadius") and other.get("solarRadius")
+            and b.get("semiMajorAxis") and other.get("semiMajorAxis")):
+        return False
+    radii = (b["solarRadius"] + other["solarRadius"]) * SUN_RADIUS_KM
+    gap = (b["semiMajorAxis"] + other["semiMajorAxis"]) * AU_KM - radii
+    return gap <= TOUCHING_STARS * radii
+
+
+def _nested_moon(b: dict, ctx: _System) -> bool:
+    parents = (b.get("parents") or [])[:3]
+    return len(parents) == 3 and all(isinstance(p, dict) and "Planet" in p for p in parents)
+
+
+def _genus(name: str) -> Callable[[dict, _System], bool]:
+    return lambda b, ctx: name in ((b.get("signals") or {}).get("genuses") or [])
+
+
+def _subtype_is(*values: str) -> Callable[[dict, _System], bool]:
+    return lambda b, ctx: _sub(b) in values
+
+
+def _ringed(*subtypes: str) -> Callable[[dict, _System], bool]:
+    return lambda b, ctx: _sub(b) in subtypes and bool(b.get("rings"))
+
+
+def _any_sight(b: dict, ctx: _System) -> bool:
+    return any(p.match(b, ctx) for p in PICKS.values()
+               if p.sight and p.min_count == 1)
+
+
 # ---------------------------------------------------------------- picks --
+# A pick is something a system must have. Each one says how Spansh can find
+# it and how a full system record shows it:
+#   bodies   Spansh body-search filters, one per body the system must have
+#            (all of them in the same system).
+#   systems  entries for the systems search's "bodies" filter. Spansh ANDs
+#            the entries and honours only subtype, type and
+#            distance_to_arrival there (checked 2026-12-13).
+#   confirm  the searches only narrow it down, because Spansh can't search
+#            on what decides it (which body a moon orbits, tidal locking,
+#            how much sky something fills); the full system record decides.
+#   sight    label when it is also shown as a notable sight.
+# Body-search fields checked to work 2026-12-14: is_landable, genuses,
+# semi_major_axis, rotational_period (never negative), radius,
+# orbital_eccentricity, terraforming_state, distance_to_arrival, type,
+# subtype, atmosphere, rings. Ignored: rotational_period_tidally_locked and
+# anything about parents. Search-side bounds are generous enough to keep
+# every body the full-record test would accept.
 @dataclass(frozen=True)
 class Pick:
     key: str
     label: str                        # menu text
     group: str
-    filters: dict                     # Spansh body-search filters
-    match: Callable[[dict], bool]     # test one body of a full system record
+    short: str                        # summary on the Must have button
+    match: Callable[[dict, "_System"], object]   # test one body of a full record
+    bodies: tuple[dict, ...] = ()
+    systems: tuple[dict, ...] = ()
+    confirm: bool = False
+    sight: str | None = None
+    min_count: int = 1                # matching bodies needed (first body filter)
+
+    @property
+    def in_systems_search(self) -> bool:
+        """The systems search alone filters on it; no body search needed."""
+        return not self.bodies
+
+
+def _range(lo: float, hi: float) -> dict:
+    return {"comparison": "<=>", "value": [lo, hi]}
 
 
 def _subtypes(*values: str) -> dict:
@@ -123,49 +371,197 @@ def _subtypes(*values: str) -> dict:
 
 
 _LANDABLE = {"is_landable": {"value": True}}
+# Search-side bounds for the orbit views, from the largest bodies involved:
+# a planet of 120,000 km fills 30° from up to 3.9 radii; a terrestrial world
+# of 15,000 km fills 1° from up to 115 radii; a star of 7 solar radii fills
+# 20° from up to 5.8 radii; planetary rings reach a few million km, and a
+# moon up to twice that far still sees them from above.
+_CLOSE_MOON = {**_LANDABLE, "semi_major_axis": _range(0, 0.0033)}
+_NEAR_WORLD = {**_LANDABLE, "semi_major_axis": _range(0, 0.0116)}
+_NEAR_STAR = {**_LANDABLE, "semi_major_axis": _range(0, 0.2)}
+_NEAR_RINGS = {**_LANDABLE, "semi_major_axis": _range(0, 0.1)}
+_RINGED = {"rings": [{"type": RING_TYPES}]}
+
+
+def _sky(key: str, world: str, short: str) -> "Pick":
+    return Pick(key, f"{world} in the sky from a landable moon",
+                "Views from the surface", f"{short} in the sky", _world_in_sky(world),
+                bodies=(_NEAR_WORLD, _subtypes(world)), confirm=True,
+                sight=f"{world} in the sky")
+
+
+def _life(key: str, label: str, spansh_name: str, genus: str) -> "Pick":
+    return Pick(key, label, "Surface life", label.lower(), _genus(genus),
+                bodies=({"genuses": {"value": [spansh_name]}},), sight=label)
+
+
+def _star(key: str, label: str, subtypes: list[str], short: str | None = None) -> "Pick":
+    return Pick(key, label, "Stars", short or label.lower(), _subtype_is(*subtypes),
+                systems=(_subtypes(*subtypes),), sight=label)
+
 
 PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
-    Pick("elw", "Earth-like world", "Worlds", _subtypes("Earth-like world"),
-         lambda b: _sub(b) == "Earth-like world"),
-    Pick("ww", "Water world", "Worlds", _subtypes("Water world"),
-         lambda b: _sub(b) == "Water world"),
-    Pick("aw", "Ammonia world", "Worlds", _subtypes("Ammonia world"),
-         lambda b: _sub(b) == "Ammonia world"),
-    Pick("atmo", "Landable world with an atmosphere", "Landable worlds",
-         {**_LANDABLE, "atmosphere": {"value": ATMOSPHERES}},
-         lambda b: _landable(b) and bool(_atmo(b))),
+    Pick("any_sight", "Any notable sight", "Sights", "a notable sight", _any_sight,
+         confirm=True),
+
+    Pick("elw", "Earth-like world", "Worlds", "Earth-like", _subtype_is("Earth-like world"),
+         systems=(_subtypes("Earth-like world"),)),
+    Pick("ww", "Water world", "Worlds", "water world", _subtype_is("Water world"),
+         systems=(_subtypes("Water world"),)),
+    Pick("aw", "Ammonia world", "Worlds", "ammonia world", _subtype_is("Ammonia world"),
+         systems=(_subtypes("Ammonia world"),)),
+    Pick("pink_ww", "Pink water world (thick air, brown dwarf light)", "Worlds",
+         "pink water world", _pink_water_world,
+         bodies=({**_subtypes("Water world"), "atmosphere": {"value": THICK_ATMOSPHERES}},),
+         systems=(_subtypes(*BROWN_DWARFS),), confirm=True, sight="Pink water world"),
+    Pick("many_elw", "Three or more Earth-like worlds", "Worlds", "3+ Earth-likes",
+         _subtype_is("Earth-like world"), bodies=(_subtypes("Earth-like world"),),
+         min_count=3, sight="Three or more Earth-like worlds"),
+    Pick("many_ww", "Six or more water worlds", "Worlds", "6+ water worlds",
+         _subtype_is("Water world"), bodies=(_subtypes("Water world"),),
+         min_count=6, sight="Six or more water worlds"),
+    Pick("elw_moon", "Earth-like world orbiting a planet", "Worlds", "Earth-like moon",
+         lambda b, ctx: _sub(b) == "Earth-like world" and ctx.parent(b, "Planet") is not None,
+         bodies=({**_subtypes("Earth-like world"), "semi_major_axis": _range(0, 0.2)},),
+         confirm=True, sight="Earth-like moon"),
+    Pick("ringed_elw", "Ringed Earth-like world", "Worlds", "ringed Earth-like",
+         _ringed("Earth-like world"), bodies=({**_subtypes("Earth-like world"), **_RINGED},),
+         sight="Ringed Earth-like world"),
+    Pick("ringed_ww", "Ringed water world", "Worlds", "ringed water world",
+         _ringed("Water world"), bodies=({**_subtypes("Water world"), **_RINGED},),
+         sight="Ringed water world"),
+    Pick("ringed_aw", "Ringed ammonia world", "Worlds", "ringed ammonia world",
+         _ringed("Ammonia world"), bodies=({**_subtypes("Ammonia world"), **_RINGED},),
+         sight="Ringed ammonia world"),
+    Pick("metal_tf", "Terraformable metal-rich body", "Worlds", "terraformable metal-rich",
+         lambda b, ctx: _sub(b) == "Metal-rich body"
+         and (b.get("terraformingState") or b.get("terraforming_state")) in TERRAFORMING,
+         bodies=({**_subtypes("Metal-rich body"),
+                  "terraforming_state": {"value": list(TERRAFORMING[:3])}},),
+         sight="Terraformable metal-rich body"),
+
+    Pick("gg_life", "Gas giant with life", "Gas giants", "gas giant with life",
+         _subtype_is(*LIFE_GIANTS), systems=(_subtypes(*LIFE_GIANTS),),
+         sight="Gas giant with life"),
+    Pick("water_giant", "Water giant", "Gas giants", "water giant",
+         _subtype_is("Water giant"), systems=(_subtypes("Water giant"),), sight="Water giant"),
+    Pick("helium_giant", "Helium or helium-rich gas giant", "Gas giants", "helium gas giant",
+         _subtype_is(*HELIUM_GIANTS), systems=(_subtypes(*HELIUM_GIANTS),),
+         sight="Helium gas giant"),
+
+    Pick("atmo", "Landable world with an atmosphere", "Landable worlds", "atmosphere",
+         lambda b, ctx: _landable(b) and bool(_atmo(b)),
+         bodies=({**_LANDABLE, "atmosphere": {"value": ATMOSPHERES}},)),
     Pick("o2h2o", "Landable world with oxygen or water air", "Landable worlds",
-         {**_LANDABLE, "atmosphere": {"value": OXYGEN_OR_WATER}},
-         lambda b: _landable(b) and _atmo(b) in OXYGEN_OR_WATER),
-    Pick("ringed", "Landable world with its own rings", "Landable worlds",
-         {**_LANDABLE, "rings": [{"type": RING_TYPES}]},
-         lambda b: _landable(b) and bool(_ring_types(b))),
-    Pick("volcanic", "Volcanic landable world", "Landable worlds",
-         {**_LANDABLE, "volcanism_type": {"value": VOLCANISM}},
-         lambda b: _landable(b) and bool(_volcanism(b))),
-    Pick("lava", "Black lava world (silicate vapour geysers)", "Landable worlds",
-         {**_LANDABLE, "volcanism_type": {"value": BLACK_LAVA}},
-         lambda b: _landable(b) and _volcanism(b) in BLACK_LAVA),
-    Pick("metallic", "Metallic rings", "Rings", {"rings": [{"type": ["Metallic"]}]},
-         lambda b: "Metallic" in _ring_types(b)),
-    Pick("icy", "Icy rings", "Rings", {"rings": [{"type": ["Icy"]}]},
-         lambda b: "Icy" in _ring_types(b)),
-    Pick("anomalous", "Neutron star, black hole, white dwarf or Wolf-Rayet", "Stars",
-         _subtypes(*ANOMALOUS_STARS),
-         lambda b: _is_star(b) and any(m in _sub(b) for m in ANOMALOUS_MARKERS)),
+         "oxygen/water air", lambda b, ctx: _landable(b) and _atmo(b) in OXYGEN_OR_WATER,
+         bodies=({**_LANDABLE, "atmosphere": {"value": OXYGEN_OR_WATER}},),
+         sight="Oxygen or water air landable"),
+    Pick("helium_air", "Landable world with helium air", "Landable worlds", "helium air",
+         lambda b, ctx: _landable(b) and _atmo(b) in HELIUM_ATMOSPHERES,
+         bodies=({**_LANDABLE, "atmosphere": {"value": HELIUM_ATMOSPHERES}},),
+         sight="Helium-atmosphere landable"),
+    Pick("ringed", "Landable world with its own rings", "Landable worlds", "ringed landable",
+         lambda b, ctx: _landable(b) and bool(_ring_types(b)),
+         bodies=({**_LANDABLE, **_RINGED},), sight="Ringed landable"),
+    Pick("volcanic", "Volcanic landable world", "Landable worlds", "volcanic",
+         lambda b, ctx: _landable(b) and bool(_volcanism(b)),
+         bodies=({**_LANDABLE, "volcanism_type": {"value": VOLCANISM}},)),
+    Pick("lava", "Black lava world (silicate vapour geysers)", "Landable worlds", "black lava",
+         lambda b, ctx: _landable(b) and _volcanism(b) in BLACK_LAVA,
+         bodies=({**_LANDABLE, "volcanism_type": {"value": BLACK_LAVA}},),
+         sight="Black lava world"),
+    Pick("large", f"Large landable world ({LARGE_LANDABLE_KM:,.0f} km radius or more)",
+         "Landable worlds", "large landable",
+         lambda b, ctx: _landable(b) and (b.get("radius") or 0) >= LARGE_LANDABLE_KM,
+         bodies=({**_LANDABLE, "radius": _range(LARGE_LANDABLE_KM, 1e7)},),
+         sight="Large landable world"),
+    Pick("tiny", f"Tiny landable (under {TINY_LANDABLE_KM:.0f} km radius)", "Landable worlds",
+         "tiny landable",
+         lambda b, ctx: _landable(b) and 0 < (b.get("radius") or 0) < TINY_LANDABLE_KM,
+         bodies=({**_LANDABLE, "radius": _range(0, TINY_LANDABLE_KM)},),
+         sight="Tiny landable"),
+    Pick("fast_spin", "Landable with a day under 2.6 hours", "Landable worlds", "fast spin",
+         lambda b, ctx: _landable(b)
+         and 0 < abs(b.get("rotationalPeriod") or b.get("rotational_period") or 0) <= FAST_SPIN_DAYS,
+         bodies=({**_LANDABLE, "rotational_period": _range(0, FAST_SPIN_DAYS)},),
+         sight="Fast-spinning landable"),
+
+    Pick("fixed_planet", "Huge planet fixed in the sky (tidally locked moon, 30°+)",
+         "Views from the surface", "planet fixed in the sky", _planet_fixed,
+         bodies=(_CLOSE_MOON,), confirm=True, sight="Huge planet fixed in the sky"),
+    Pick("partner_sky", "Binary partner planet filling the sky (30°+)",
+         "Views from the surface", "binary partner in the sky", _partner_fills_sky,
+         bodies=(_CLOSE_MOON,), confirm=True, sight="Binary partner fills the sky"),
+    _sky("elw_sky", "Earth-like world", "Earth-like"),
+    _sky("ww_sky", "Water world", "water world"),
+    _sky("aw_sky", "Ammonia world", "ammonia world"),
+    Pick("huge_star", "Huge star in the sky (20°+)", "Views from the surface", "huge star",
+         _huge_star, bodies=(_NEAR_STAR,), confirm=True, sight="Huge star in the sky"),
+    Pick("skims_star", "Landable whose orbit dives close to its star",
+         "Views from the surface", "skims its star", _skims_star,
+         bodies=({**_LANDABLE, "orbital_eccentricity": _range(0.8, 1)},), confirm=True,
+         sight="Landable that skims its star"),
+    Pick("inside_rings", "Moon orbiting inside its planet's rings", "Views from the surface",
+         "moon inside rings", _inside_rings, bodies=(_NEAR_RINGS, _RINGED), confirm=True,
+         sight="Moon inside its planet's rings"),
+    Pick("rings_above", "Rings seen from above (tilted moon near the rings)",
+         "Views from the surface", "rings from above", _rings_from_above,
+         bodies=(_NEAR_RINGS, _RINGED), confirm=True, sight="Rings seen from above"),
+    Pick("exotic_host", "Landable orbiting a neutron star, black hole or white dwarf",
+         "Views from the surface", "exotic star overhead", _exotic_host,
+         systems=(_subtypes(*BLACK_HOLES, "Neutron Star", *WHITE_DWARFS),), confirm=True,
+         sight="Landable orbiting an exotic star"),
+
+    # Spansh's genus names; the record test uses the game's codex names, from
+    # EDMC-BioScan's rulesets (brain trees and anemones also seen in Spansh).
+    _life("brain_trees", "Brain trees", "Brain Trees", "$Codex_Ent_Brancae_Name;"),
+    _life("shards", "Crystalline shards", "Crystalline Shards",
+          "$Codex_Ent_Ground_Struct_Ice_Name;"),
+    _life("tubers", "Sinuous tubers", "Tubers", "$Codex_Ent_Tube_Name;"),
+    _life("anemones", "Anemones", "Anemones", "$Codex_Ent_Sphere_Name;"),
+    _life("electricae", "Electricae (glowing)", "Electricae",
+          "$Codex_Ent_Electricae_Genus_Name;"),
+
+    Pick("metallic", "Metallic rings", "Rings", "metallic rings",
+         lambda b, ctx: "Metallic" in _ring_types(b), bodies=({"rings": [{"type": ["Metallic"]}]},)),
+    Pick("icy", "Icy rings", "Rings", "icy rings",
+         lambda b, ctx: "Icy" in _ring_types(b), bodies=({"rings": [{"type": ["Icy"]}]},)),
+
+    Pick("anomalous", "Any of: neutron star, black hole, white dwarf, Wolf-Rayet", "Stars",
+         "exotic star", lambda b, ctx: _is_star(b) and any(m in _sub(b) for m in ANOMALOUS_MARKERS),
+         systems=(_subtypes(*ANOMALOUS_STARS),)),
+    _star("black_hole", "Black hole", BLACK_HOLES),
+    _star("neutron", "Neutron star", ["Neutron Star"]),
+    _star("white_dwarf", "White dwarf", WHITE_DWARFS),
+    _star("wolf_rayet", "Wolf-Rayet star", WOLF_RAYETS, "Wolf-Rayet"),
+    _star("carbon", "Carbon star", CARBON_STARS),
+    _star("giant", "Giant or supergiant star", GIANT_STARS, "giant star"),
+    Pick("ringed_star", "Ringed star", "Stars", "ringed star",
+         lambda b, ctx: _is_star(b) and _sub(b) in RINGABLE_STARS and bool(b.get("rings")),
+         bodies=({**_subtypes(*RINGABLE_STARS), **_RINGED},), sight="Ringed star"),
+    Pick("touching_stars", "Two stars nearly touching", "Stars", "touching stars",
+         _touching_stars,
+         bodies=({"type": {"value": ["Star"]}, "semi_major_axis": _range(0, 0.2)},),
+         confirm=True, sight="Two stars nearly touching"),
     Pick("binary", f"Second star within {CLOSE_STAR_LS:.0f} Ls of arrival", "Stars",
-         {"type": {"value": ["Star"]},
-          "distance_to_arrival": {"comparison": "<=>", "value": [1, CLOSE_STAR_LS]}},
-         _close_star),
+         "close second star", lambda b, ctx: _close_star(b),
+         systems=({"type": {"value": ["Star"]},
+                   "distance_to_arrival": _range(1, CLOSE_STAR_LS)},),
+         sight="Close second star"),
+
+    Pick("nested_moon", "Moon of a moon of a moon", "Oddities", "moon of a moon of a moon",
+         _nested_moon, bodies=({"semi_major_axis": _range(0, 0.002)},), confirm=True,
+         sight="Moon of a moon of a moon"),
+    Pick("arrive_planet", "Arrival point is a planet, not a star", "Oddities",
+         "arrive at a planet",
+         lambda b, ctx: b.get("type") == "Planet"
+         and b.get("distanceToArrival", b.get("distance_to_arrival")) == 0,
+         bodies=({"type": {"value": ["Planet"]}, "distance_to_arrival": _range(0, 0)},),
+         sight="You arrive at a planet"),
 ))
 
 # Shorter names for the summary on the Must have button.
-SHORT = {
-    "elw": "Earth-like", "ww": "water world", "aw": "ammonia world",
-    "atmo": "atmosphere", "o2h2o": "oxygen/water air", "ringed": "ringed landable",
-    "volcanic": "volcanic", "lava": "black lava", "metallic": "metallic rings",
-    "icy": "icy rings", "anomalous": "exotic star", "binary": "close second star",
-}
+SHORT = {k: p.short for k, p in PICKS.items()}
 
 
 def short_name(body: str, system: str) -> str:
@@ -175,50 +571,98 @@ def short_name(body: str, system: str) -> str:
     return body
 
 
-def found_in(picks: list[str], system: str, bodies: list[dict]
-             ) -> list[tuple[str, list[str]]]:
-    """(pick label, matching body names) for each pick, in pick order, from a
-    full system record's bodies."""
+def _keys(picks: list[str]) -> list[str]:
+    return [k for k in dict.fromkeys(picks) if k in PICKS]
+
+
+def split_picks(picks: list[str]) -> tuple[list[str], list[str]]:
+    """(picks the systems search alone can filter on, picks that need a body
+    search), in the order given."""
+    keys = _keys(picks)
+    return ([k for k in keys if PICKS[k].in_systems_search],
+            [k for k in keys if not PICKS[k].in_systems_search])
+
+
+def system_filters(picks: list[str]) -> list[dict]:
+    """Entries for the systems search's "bodies" filter, for all picks."""
+    return [dict(f) for k in _keys(picks) for f in PICKS[k].systems]
+
+
+def body_searches(picks: list[str]) -> list[tuple[str, str, dict, int]]:
+    """(unit, pick key, body-search filters, bodies needed) for every body a
+    system must have, one per body filter of each pick."""
     out = []
-    for key in picks:
-        pick = PICKS.get(key)
-        if pick is None:
-            continue
-        names = [short_name(b.get("name", "?"), system) for b in bodies if pick.match(b)]
-        out.append((pick.label, names))
+    for key in _keys(picks):
+        pick = PICKS[key]
+        for i, filters in enumerate(pick.bodies):
+            out.append((key if i == 0 else f"{key}#{i}", key, filters,
+                        pick.min_count if i == 0 else 1))
     return out
 
 
+def confirmed_picks(picks: list[str]) -> list[str]:
+    """Picks only a full system record can decide."""
+    return [k for k in _keys(picks) if PICKS[k].confirm]
+
+
+def _matches(pick: Pick, system: str, bodies: list[dict], ctx: _System) -> list[str]:
+    names = []
+    for b in bodies:
+        hit = pick.match(b, ctx)
+        if hit:
+            name = short_name(b.get("name", "?"), system)
+            names.append(f"{name} ({hit})" if isinstance(hit, str) else name)
+    return names if len(names) >= pick.min_count else []
+
+
+def found_in(picks: list[str], system: str, bodies: list[dict]
+             ) -> list[tuple[str, list[str]]]:
+    """(pick label, matching body names) for each pick, in pick order, from a
+    full system record's bodies (or a search hit's, for systems-search picks)."""
+    ctx = _System(bodies)
+    return [(PICKS[k].label, _matches(PICKS[k], system, bodies, ctx)) for k in _keys(picks)]
+
+
+def has_all(picks: list[str], system: str, bodies: list[dict]) -> bool:
+    """Whether a full system record shows every pick in ``picks``."""
+    return all(names for _label, names in found_in(picks, system, bodies))
+
+
+def keep_confirmed(picks: list[str], hits: list[dict], dumps: dict[int, dict]
+                   ) -> tuple[list[dict], int, int]:
+    """The search hits whose full record shows every pick that needs
+    confirming, in order, with how many had no full record to check and how
+    many lacked a pick. Hits pass through untouched when no pick needs it."""
+    confirm = confirmed_picks(picks)
+    if not confirm:
+        return list(hits), 0, 0
+    kept, unchecked, lacking = [], 0, 0
+    for hit in hits:
+        dump = dumps.get(hit.get("id64"))
+        if dump is None:
+            unchecked += 1
+        elif has_all(confirm, hit.get("name", ""), dump.get("bodies", [])):
+            kept.append(hit)
+        else:
+            lacking += 1
+    return kept, unchecked, lacking
+
+
 # --------------------------------------------------------- notable sights --
-# Rare or striking things worth pointing out. Shown, not scored: the score
-# already counts what they mean for building.
-def _notable_rules() -> list[tuple[str, Callable[[dict], bool]]]:
-    def atmo_has(word: str) -> Callable[[dict], bool]:
-        return lambda b: _landable(b) and word in _atmo(b) and "Ammonia" not in _atmo(b)
-    return [
-        ("Oxygen-atmosphere landable", atmo_has("Oxygen")),
-        ("Water-atmosphere landable", atmo_has("Water")),
-        ("Helium-atmosphere landable", atmo_has("Helium")),
-        ("Ringed landable", lambda b: _landable(b) and bool(_ring_types(b))),
-        ("Black lava world", lambda b: _landable(b) and _volcanism(b) in BLACK_LAVA),
-        ("Large landable world",
-         lambda b: _landable(b) and (b.get("radius") or 0) >= LARGE_LANDABLE_KM),
-        ("Gas giant with life", lambda b: "with" in _sub(b) and "life" in _sub(b)
-         and "gas giant" in _sub(b).lower()),
-        ("Close second star", _close_star),
-    ]
-
-
-NOTABLE_RULES = _notable_rules()
-
-
+# Rare or striking things worth pointing out: the picks with a sight label.
+# Shown, not scored: the score already counts what they mean for building.
+# Judged by how rare and striking they are across the galaxy, not in any one
+# region.
 def notable(system: str, bodies: list[dict]) -> list[tuple[str, list[str]]]:
-    """(sight, body names) for each notable sight present in the system."""
+    """(sight, body names) for each notable sight present in the system,
+    from a full system record's bodies."""
+    ctx = _System(bodies)
     out = []
-    for label, test in NOTABLE_RULES:
-        names = [short_name(b.get("name", "?"), system) for b in bodies if test(b)]
-        if names:
-            out.append((label, names))
+    for pick in PICKS.values():
+        if pick.sight:
+            names = _matches(pick, system, bodies, ctx)
+            if names:
+                out.append((pick.sight, names))
     return out
 
 

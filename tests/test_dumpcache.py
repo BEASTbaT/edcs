@@ -9,6 +9,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -93,6 +94,21 @@ class DumpCacheTest(unittest.TestCase):
             spansh.fetch_system_dump(9)
             self.assertEqual(get.call_count, 1)
             spansh.fetch_dumps_parallel([9], fresh=True)  # Refresh live
+            self.assertEqual(get.call_count, 2)
+
+    def test_live_check_reuses_only_a_just_fetched_dump(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.side_effect = lambda: {"system": record(9)}
+        with mock.patch.object(spansh._session, "get", return_value=resp) as get, \
+                mock.patch.object(spansh, "_throttled_wait"):
+            spansh.fetch_dumps_parallel([9])                 # scoring
+            live = spansh.fetch_live_records([9])            # straight after
+            self.assertEqual(get.call_count, 1)
+            self.assertIn(9, live)
+            later = time.time() + spansh.LIVE_REUSE_S + 1
+            with mock.patch.object(dumpcache.time, "time", return_value=later):
+                spansh.fetch_live_records([9])
+                spansh.fetch_dumps_parallel([9])             # still fine for scoring
             self.assertEqual(get.call_count, 2)
 
 
