@@ -108,6 +108,10 @@ class App(tk.Tk):
         self.result_max_bridges = 0
         self.result_purpose = purposes.NONE_KEY
         self.hidden = (0, 0)                                # (didn't fit, not checked)
+        # Candidates a must-have still needs checked in full data, for Check
+        # more: {"hits", "pop_names", "picks", "purpose", "hide_unfit"}.
+        self._more: dict | None = None
+        self._back_more: dict | None = None    # the same, for Back to results
         self._nb_cache: dict[str, list[dict]] = {}
         self._nb_lock = threading.Lock()
 
@@ -362,6 +366,9 @@ class App(tk.Tk):
         self._acts = acts
         self.summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.summary_var, style="CardMuted.TLabel").pack(side="right")
+        # Shown when a must-have needs checking in full data and some
+        # candidates didn't get it: fetches the next batch on request only.
+        self.more_btn = ttk.Button(top, style="Small.TButton", command=self.check_more)
 
         # Colour key, below the table: row colours on the first line, the
         # name symbols and other notes on the second.
@@ -635,6 +642,7 @@ class App(tk.Tk):
         self.result_max_bridges = max_bridges
         self.result_purpose = purpose
         self.hidden = (0, 0)
+        self._set_more(None)
         self._sort_state = ("score", True)
         self.query = self._settings()
         self.searched_at = time.time()
@@ -671,11 +679,12 @@ class App(tk.Tk):
             self._status("Wait for the current search to finish (or press Esc).")
             return
         back = self._snapshot() if self.result_mode != MODE_TARGET else self._back
+        back_more = self._more if self.result_mode != MODE_TARGET else self._back_more
         self.target_var.set(s.name)
         self.mode_var.set(MODE_TARGET)
         self._on_mode_change()
         self._start_target_search(s.name)
-        self._back = back
+        self._back, self._back_more = back, back_more
         self._update_back_button()
 
     def _start_worker(self, target, *args,
@@ -710,6 +719,68 @@ class App(tk.Tk):
                 self._nb_cache[name] = found
         live = self._live
         return [spansh.overlay_live(h, live.get(h["id64"])) for h in found] if live else found
+
+    def _set_more(self, more: dict | None) -> None:
+        """Show Check more while candidates are waiting to be checked."""
+        self._more = more
+        if not hasattr(self, "more_btn"):
+            return
+        if more and more["hits"]:
+            total = len(more["hits"])
+            n = min(total, DETAIL_FETCH_LIMIT)
+            self.more_btn.configure(text=f"Check {n} more" if n == total
+                                    else f"Check {n} more of {total}")
+            self.more_btn.pack(side="right", padx=(0, 8))
+        else:
+            self.more_btn.pack_forget()
+
+    def check_more(self) -> None:
+        """Fetch full data for the next batch of candidates a must-have
+        still needs checking in, and add the ones that have it."""
+        if self._busy() or not self._more:
+            return
+        batch = self._more["hits"][:DETAIL_FETCH_LIMIT]
+        self._start_worker(self._more_worker, batch, dict(self._more),
+                           plan=[("dumps", len(batch)), ("recheck", RECHECK_LIMIT)])
+
+    def _more_worker(self, batch: list[dict], more: dict) -> None:
+        q = self.msg_queue
+        picks, purpose = more["picks"], more["purpose"]
+        wanted = " + ".join(features.SHORT[k] for k in features.confirmed_picks(picks))
+        try:
+            q.put(("phase", "dumps", len(batch)))
+            q.put(("status", f"Fetching full data for {len(batch)} more candidates"))
+            dumps = spansh.fetch_dumps_parallel(
+                [h["id64"] for h in batch], cancel_event=self.cancel_event,
+                progress=lambda done, total: q.put(("progress", done, total)))
+            kept, _unchecked, _lacking = features.keep_confirmed(picks, batch, dumps)
+            scored, hit_by_id, unfit = [], {}, 0
+            for hit in kept:
+                score = self._score_one(hit, dumps[hit["id64"]], purpose,
+                                        more["pop_names"].get(hit.get("nearest_populated_id64"), ""))
+                if score.purpose_checked and score.purpose and not score.purpose.fits:
+                    unfit += 1
+                    if more["hide_unfit"]:
+                        continue
+                scored.append(score)
+                hit_by_id[hit["id64"]] = hit
+                q.put(("row", score, hit))
+            left = ([h for h in batch if h["id64"] not in dumps]
+                    + more["hits"][len(batch):])
+            q.put(("more", {**more, "hits": left} if left else None))
+            if unfit and more["hide_unfit"]:
+                q.put(("hidden", self.hidden[0] + unfit, self.hidden[1]))
+            top = sorted(scored, key=lambda x: x.base_score, reverse=True)[:RECHECK_LIMIT]
+            _claimed, text = self._live_check(top, hit_by_id) if top else (set(), "")
+            q.put(("done", f"Checked {len(dumps)} more candidates: {len(kept)} have "
+                           f"{wanted}{text}. {len(left)} still not checked."
+                           if left else
+                           f"Checked {len(dumps)} more candidates: {len(kept)} have "
+                           f"{wanted}{text}. All candidates checked."))
+        except spansh.SpanshError as exc:
+            q.put(("error", str(exc)))
+        except Exception as exc:
+            q.put(("error", neterrors.message(exc)))
 
     def _search_plan(self, mode: str, max_results: int, purpose: str,
                      max_bridges: int, picks: list[str]) -> list[tuple[str, float]]:
@@ -822,6 +893,9 @@ class App(tk.Tk):
             # the searches found systems that might have them; keep the ones
             # whose full record shows them.
             confirm = features.confirmed_picks(picks)
+            later = [h for h in prelim if h["id64"] not in dumps] if confirm else []
+            q.put(("more", {"hits": later, "pop_names": pop_names, "picks": picks,
+                            "purpose": purpose, "hide_unfit": hide_unfit} if later else None))
             prelim, unconfirmed, lacking = features.keep_confirmed(picks, prelim, dumps)
             for hit in prelim:
                 dump = dumps.get(hit["id64"])
@@ -853,8 +927,8 @@ class App(tk.Tk):
                 wanted = " + ".join(features.SHORT[k] for k in confirm)
                 summary += f", {len(dumps) - lacking} have {wanted}"
                 if unconfirmed:
-                    summary += (f" ({unconfirmed} more candidates weren't checked; "
-                                f"narrow the radius to check them)")
+                    summary += (f" ({unconfirmed} more candidates not checked yet: "
+                                f"Check more)")
             if picked and picked.capped:
                 summary = (f"{summary} (a must-have is very common here, so only the "
                            f"nearest {spansh.BODY_SCAN_CAP:,} matching bodies were used)")
@@ -1212,6 +1286,8 @@ class App(tk.Tk):
                 elif kind == "hidden":
                     self.hidden = (msg[1], msg[2])
                     self._update_summary()
+                elif kind == "more":
+                    self._set_more(msg[1])
                 elif kind == "route_cancelled":
                     self.planning.discard(msg[1])
                     self._refresh_detail_if_selected(msg[1])
@@ -2055,6 +2131,8 @@ class App(tk.Tk):
             return
         snap, self._back = self._back, None
         self._load_snapshot(snap, "previous results", recheck=False)
+        self._set_more(self._back_more)
+        self._back_more = None
         self._update_back_button()
 
     def _update_back_button(self) -> None:
@@ -2182,6 +2260,7 @@ class App(tk.Tk):
         self.hits.clear()
         self.planning.clear()
         self._nb_cache.clear()
+        self._set_more(None)
         self.plans = plans
         self._live.clear()
         self.result_mode = results.get("mode", MODE_DIRECT)

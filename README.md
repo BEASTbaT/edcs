@@ -98,9 +98,9 @@ It works with direct claims and bridge targets alike.
 Some must-haves can't be searched for directly: Spansh can't tell which body
 a moon orbits, whether it is tidally locked, or how much sky something fills.
 For these, EDCS searches for systems that might have it, then checks the full
-system data and keeps only those that do. Only the systems that get full data
-can be checked, so a wide search may say how many candidates it couldn't
-check; narrow the radius to check them.
+system data and keeps only those that do. A search downloads full data for
+the best 60 candidates; if more are left, **Check more** downloads the next
+batch when you ask for it.
 
 ### Notable sights
 Rare and striking things are pointed out in the **Notable** column. They
