@@ -368,8 +368,16 @@ class App(tk.Tk):
             ttk.Button(acts, text=text, style="Small.TButton",
                        command=cmd).pack(side="left", padx=2)
         self._acts = acts
+        # The summary gets a line of its own under the buttons: next to them
+        # it was cut off once the row actions filled the bar. It wraps rather
+        # than cuts, and is only shown when there's something to say.
+        self._results_top = top
         self.summary_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.summary_var, style="CardMuted.TLabel").pack(side="right")
+        self._summary_label = ttk.Label(results, textvariable=self.summary_var,
+                                        style="CardMuted.TLabel", anchor="e", justify="right")
+        self._summary_label.bind(
+            "<Configure>", lambda e: self._summary_label.configure(wraplength=max(e.width, 200)))
+        self.summary_var.trace_add("write", lambda *_a: self._place_summary())
         # Shown when a must-have needs checking in full data and some
         # candidates didn't get it: fetches the next batch on request only.
         self.more_btn = ttk.Button(top, style="Small.TButton", command=self.check_more)
@@ -1499,6 +1507,13 @@ class App(tk.Tk):
     def _refresh_detail_if_selected(self, iid: str) -> None:
         if self._selected_iid() == iid:
             self._show_detail(self.results.get(iid))
+
+    def _place_summary(self) -> None:
+        if self.summary_var.get():
+            if not self._summary_label.winfo_manager():
+                self._summary_label.pack(fill="x", pady=(0, 6), after=self._results_top)
+        else:
+            self._summary_label.pack_forget()
 
     def _update_summary(self) -> None:
         n = len(self.results)
