@@ -23,7 +23,7 @@ import time
 import tkinter as tk
 import webbrowser
 from collections import Counter, OrderedDict
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import requests
 
@@ -31,6 +31,7 @@ import about
 import bridging
 import dumpcache
 import eta
+import export
 import features
 import neterrors
 import notesview
@@ -353,6 +354,8 @@ class App(tk.Tk):
                                   postcommand=self._fill_saves_menu)
         self.saves_btn["menu"] = self.saves_menu
         self.saves_btn.pack(side="left", padx=2)
+        ttk.Button(top, text="Export CSV", style="Small.TButton",
+                   command=self._export_csv).pack(side="left", padx=2)
 
         # Actions on the selected row(s).
         acts = ttk.Frame(top, style="Card.TFrame")
@@ -360,7 +363,8 @@ class App(tk.Tk):
         self.back_btn = ttk.Button(acts, text="◀ Back to results", style="Small.TButton",
                                    command=self._go_back)
         ttk.Label(acts, text="SELECTED", style="Section.TLabel").pack(side="left", padx=(0, 6))
-        for text, cmd in (("Targeted search", self.target_selected),
+        for text, cmd in (("Copy rows", self._copy_rows),
+                          ("Targeted search", self.target_selected),
                           ("Refresh live", self.refresh_selected),
                           ("Plan bridge", self.plan_selected),
                           ("⚑ Flag unavailable", self.flag_selected),
@@ -381,6 +385,13 @@ class App(tk.Tk):
         # Shown when a must-have needs checking in full data and some
         # candidates didn't get it: fetches the next batch on request only.
         self.more_btn = ttk.Button(top, style="Small.TButton", command=self.check_more)
+        # This bar is the busiest in the window: let its buttons take the
+        # width of their labels rather than the theme's minimum, so it still
+        # fits at the smallest window size.
+        for row in (top, acts):
+            for child in row.winfo_children():
+                if isinstance(child, (ttk.Button, ttk.Menubutton)):
+                    child.configure(width=0)
 
         # Colour key, below the table: row colours on the first line, the
         # name symbols and other notes on the second.
@@ -440,6 +451,7 @@ class App(tk.Tk):
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
         self.tree.bind("<Control-c>", lambda _e: self._copy_name())
+        self.tree.bind("<Control-a>", self._select_all_rows)
         self.tree.bind("<F5>", lambda _e: self.refresh_selected())
         # Hovering a Notable cell lists every sight with its bodies; hovering
         # a cut-off cell in a long-text column shows all of it.
@@ -2005,6 +2017,76 @@ class App(tk.Tk):
         self.clipboard_clear()
         self.clipboard_append(text)
         self._status(f"Copied {what} “{text}” to clipboard.")
+
+    def _select_all_rows(self, _event=None) -> str:
+        self.tree.selection_set(self.tree.get_children())
+        return "break"
+
+    def _table_rows(self, iids: list[str]) -> tuple[list[str], list[list[str]],
+                                                     list[list[str]], int]:
+        """The visible columns of these rows as the table shows them, with
+        the marks and styling turned into notes."""
+        cols = list(self.tree["displaycolumns"])
+        if cols in (["#all"], []):
+            cols = list(COLUMNS)
+        every = list(COLUMNS)
+        headings = [self.tree.heading(c, "text").rstrip(" ▲▼") for c in cols]
+        rows, notes = [], []
+        for iid in iids:
+            s = self.results[iid]
+            values = dict(zip(every, (str(v) for v in self.tree.item(iid, "values"))))
+            values["name"] = s.name
+            row_notes = []
+            if self._is_flagged(s.id64):
+                row_notes.append("you flagged it unavailable")
+            if raven.has_activity(s.id64):
+                row_notes.append("Raven Colonial shows a nickname, architect or structures")
+            if not s.detailed:
+                row_notes.append("search data only, no full record yet")
+                values["score"] = values["score"].removeprefix("~")
+            rows.append([values[c] for c in cols])
+            notes.append(row_notes)
+        return headings, rows, notes, cols.index("name")
+
+    def _copy_rows(self) -> None:
+        iids = list(self.tree.selection())
+        if not iids:
+            self._status("Select one or more rows to copy (Ctrl+A selects them all).")
+            return
+        order = {iid: pos for pos, iid in enumerate(self.tree.get_children())}
+        iids.sort(key=lambda iid: order.get(iid, 0))
+        headings, rows, notes, name_col = self._table_rows(iids)
+        self.clipboard_clear()
+        self.clipboard_append(export.as_text(headings, rows, notes, name_col))
+        n = len(rows)
+        self._status(f"Copied {n} {'system' if n == 1 else 'systems'} to the clipboard.")
+
+    def _export_csv(self) -> None:
+        iids = list(self.tree.get_children())
+        if not iids:
+            self._status("Nothing to export yet; run a search first.")
+            return
+        q = self.query or {}
+        if self.result_mode == MODE_TARGET:
+            where = q.get("target") or ""
+        else:
+            where = f"{q.get('reference') or ''} {q.get('radius') or ''} LY".strip()
+        default = export.file_name(["EDCS", where, time.strftime("%Y-%m-%d")])
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Export results", initialfile=default,
+            initialdir=getattr(self, "_export_dir", None) or os.path.expanduser("~"),
+            defaultextension=".csv",
+            filetypes=[("CSV (Excel, Google Sheets)", "*.csv"), ("All files", "*")])
+        if not path:
+            return
+        headings, rows, notes, _name = self._table_rows(iids)
+        try:
+            export.write_csv(path, headings, rows, notes)
+        except OSError as exc:
+            messagebox.showerror("Export failed", str(exc), parent=self)
+            return
+        self._export_dir = os.path.dirname(path)
+        self._status(f"Exported {len(rows)} systems to {os.path.basename(path)}.")
 
     def _copy_name(self) -> None:
         s = self._selected()

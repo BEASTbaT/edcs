@@ -250,6 +250,14 @@ back to, such as a bridge route you're halfway through building, and open it
 again any time from **Saved**. Reopened results are re-checked for new
 claims straight away, since they may be days old.
 
+### Share your results
+**Copy rows** puts the selected systems on the clipboard, one per paragraph
+with every column that has a value, ready to paste into Discord or a
+squadron chat. Ctrl+A selects them all. **Export CSV** saves the whole
+table to a file you can open in Excel or Google Sheets. Both use the
+columns you can see, in the order you've sorted them, and spell out what
+the table shows with marks, such as a system you flagged unavailable.
+
 ## How systems are ranked
 
 Without a purpose, systems are ranked on general colonisation value:
