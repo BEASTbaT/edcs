@@ -71,6 +71,47 @@ class ExportTest(unittest.TestCase):
             "Synuefe CP-Z c16-14 → Synuefe OU-M d8-32 (8.8 LY, bridge 10.0/10) → "
             "Synuefe CP-Z c16-2 (13.2 LY, bridge 7.5/10) → Synuefe IK-X b34-1 (8.3 LY)")
 
+    def test_settings_for_an_area_search(self):
+        query = {"mode": "bridge", "reference": "Synuefe OU-M d8-19", "target": "ignored",
+                 "radius": "60", "min_bodies": "10", "max_bodies": "999",
+                 "candidates": "200", "max_bridges": "2", "purpose": "scenic",
+                 "hide_unfit": True, "picks": ["black_lava", "gone_in_a_later_version"]}
+        rows = dict(export.settings_rows(query, summary="38 targets  ·  best 52.8", searched="2026-12-16 21:05",
+                                         exported="2026-12-17 09:00", app_version="1.5.0"))
+        self.assertEqual(rows["Exported by"], "EDCS 1.5.0")
+        self.assertEqual(rows["Search"], "Bridge targets")
+        self.assertEqual(rows["Reference system"], "Synuefe OU-M d8-19")
+        self.assertEqual(rows["Bodies"], "10 – 999")
+        self.assertEqual(rows["Max bridges"], "2")
+        self.assertEqual(rows["System purpose"], "Scenic home base (WIP)")
+        self.assertEqual(rows["Hide systems that don't fit"], "Yes")
+        self.assertEqual(rows["Must have"], "Black lava world (jet black with glowing magma)")
+        self.assertEqual(rows["Results"], "38 targets · best 52.8")
+        self.assertNotIn("System", rows)
+
+    def test_settings_for_other_searches(self):
+        direct = dict(export.settings_rows({"mode": "direct", "reference": "Sol", "radius": "40",
+                                            "purpose": "none", "picks": []}))
+        self.assertNotIn("Max bridges", direct)
+        self.assertNotIn("Hide systems that don't fit", direct)
+        self.assertEqual(direct["System purpose"], "None (general meta)")
+        self.assertEqual(direct["Must have"], "Anything")
+        target = dict(export.settings_rows({"mode": "target", "target": "HIP 31225",
+                                            "reference": "Sol", "max_bridges": "3",
+                                            "purpose": "scenic", "picks": ["black_lava"]}))
+        self.assertEqual(target["System"], "HIP 31225")
+        for unused in ("Reference system", "Radius LY", "Must have",
+                       "Hide systems that don't fit"):
+            self.assertNotIn(unused, target)
+
+    def test_settings_above_the_table(self):
+        text = export.as_csv(HEADINGS, ROWS, NOTES, [("Search", "Direct claims"),
+                                                     ("Reference system", "=odd")])
+        data = list(csv.reader(io.StringIO(text)))
+        self.assertEqual(data[:3], [["Search", "Direct claims"],
+                                    ["Reference system", "'=odd"], []])
+        self.assertEqual(data[3][0], "Score")
+
     def test_file_name(self):
         self.assertEqual(export.file_name(["EDCS", "Synuefe OU-M d8-19 50 LY", "2026-12-16"]),
                          "EDCS Synuefe OU-M d8-19 50 LY 2026-12-16.csv")

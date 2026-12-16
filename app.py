@@ -2088,8 +2088,14 @@ class App(tk.Tk):
         if not path:
             return
         headings, rows, notes, _name = self._table_rows(iids)
+        stamp = "%Y-%m-%d %H:%M"
+        settings = export.settings_rows(
+            q, summary=self.summary_var.get(),
+            searched=(time.strftime(stamp, time.localtime(self.searched_at))
+                      if self.searched_at else ""),
+            exported=time.strftime(stamp), app_version=version.VERSION)
         try:
-            export.write_csv(path, headings, rows, notes)
+            export.write_csv(path, headings, rows, notes, settings)
         except OSError as exc:
             messagebox.showerror("Export failed", str(exc), parent=self)
             return

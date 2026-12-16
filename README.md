@@ -254,9 +254,11 @@ claims straight away, since they may be days old.
 **Copy rows** puts the selected systems on the clipboard, one per paragraph
 with every column that has a value, ready to paste into Discord or a
 squadron chat. Ctrl+A selects them all. **Export CSV** saves the whole
-table to a file you can open in Excel or Google Sheets. Both use the
-columns you can see, in the order you've sorted them, and spell out what
-the table shows with marks, such as a system you flagged unavailable.
+table to a file you can open in Excel or Google Sheets, with the search
+settings that produced it listed above the table. Both use the
+columns you can see, in the order you've sorted them, give every step of a
+planned bridge route, and spell out what the table shows with marks, such
+as a system you flagged unavailable.
 
 ## How systems are ranked
 

@@ -15,6 +15,8 @@ import io
 import re
 
 import bridging
+import features
+import purposes
 
 # Shown in the table when there's nothing or it isn't known; left out of
 # the chat text, which is long enough already.
@@ -69,9 +71,49 @@ def _is_number(text: str) -> bool:
         return False
 
 
-def as_csv(headings: list[str], rows: list[list[str]], notes: list[list[str]]) -> str:
+MODES = {"direct": "Direct claims", "bridge": "Bridge targets", "target": "Targeted"}
+
+
+def settings_rows(query: dict, summary: str = "", searched: str = "",
+                  exported: str = "", app_version: str = "") -> list[tuple[str, str]]:
+    """The search that produced the list, as the controls name it. Only the
+    settings the search used: a targeted search ignores the area ones."""
+    mode = query.get("mode", "direct")
+    rows = [("Exported by", f"EDCS {app_version}".strip()),
+            ("Exported", exported), ("Searched", searched),
+            ("Search", MODES.get(mode, mode))]
+    if mode == "target":
+        rows.append(("System", query.get("target", "")))
+    else:
+        rows += [("Reference system", query.get("reference", "")),
+                 ("Radius LY", query.get("radius", "")),
+                 ("Bodies", f"{query.get('min_bodies', '')} – {query.get('max_bodies', '')}"),
+                 ("Candidates", query.get("candidates", ""))]
+    if mode in ("bridge", "target"):
+        rows.append(("Max bridges", query.get("max_bridges", "")))
+    key = query.get("purpose", purposes.NONE_KEY)
+    purpose = purposes.PURPOSES.get(key)
+    rows.append(("System purpose", purpose.name if purpose else "None (general meta)"))
+    if purpose and mode != "target":
+        rows.append(("Hide systems that don't fit", "Yes" if query.get("hide_unfit") else "No"))
+    if mode != "target":
+        picks = [features.PICKS[k].label for k in query.get("picks") or []
+                 if k in features.PICKS]
+        rows.append(("Must have", "; ".join(picks) or "Anything"))
+    rows.append(("Results", " ".join(summary.split())))  # the app pads its dots
+    return [(k, str(v)) for k, v in rows if str(v).strip()]
+
+
+def as_csv(headings: list[str], rows: list[list[str]], notes: list[list[str]],
+           settings: list[tuple[str, str]] = ()) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
+    # The search settings sit above the table, a blank row between, so a
+    # file opened weeks later still says what it's a list of.
+    for name, value in settings:
+        writer.writerow([name, _cell(value)])
+    if settings:
+        writer.writerow([])
     writer.writerow([nice_label(h) for h in headings] + [NOTES])
     for row, row_notes in zip(rows, notes):
         writer.writerow([_cell(v) for v in row] + [_cell("; ".join(row_notes))])
@@ -79,11 +121,11 @@ def as_csv(headings: list[str], rows: list[list[str]], notes: list[list[str]]) -
 
 
 def write_csv(path: str, headings: list[str], rows: list[list[str]],
-              notes: list[list[str]]) -> None:
+              notes: list[list[str]], settings: list[tuple[str, str]] = ()) -> None:
     # The byte-order mark tells Excel the file is UTF-8, so ✓, ≥ and accented
     # system names don't come out garbled.
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        f.write(as_csv(headings, rows, notes))
+        f.write(as_csv(headings, rows, notes, settings))
 
 
 def file_name(parts: list[str]) -> str:
