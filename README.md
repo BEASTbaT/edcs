@@ -108,10 +108,7 @@ ask for it.
 
 A **black lava world** is a big high metal content world so hot that its air
 is vaporised rock: jet black with glowing magma, even on its sunlit side. You
-can't land on one. The look needs a surface of about 3,800–4,800 K, an
-atmosphere of 10,000–50,000 atmospheres, and no more than 2.5% carbon dioxide
-in it. Those limits come from visiting 13 of these worlds in game: cooler
-ones look brown, thicker or carbon dioxide-rich ones pale or yellow.
+can't land on one, but they look damn cool!
 
 ### Notable sights
 Rare and striking things are pointed out in the **Notable** column, which
