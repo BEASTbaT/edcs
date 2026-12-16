@@ -62,7 +62,7 @@ class PickTest(unittest.TestCase):
         self.assertNotIn("Thin Ammonia and Oxygen", features.OXYGEN_OR_WATER)
         self.assertNotIn("No atmosphere", features.ATMOSPHERES)
         self.assertNotIn("No volcanism", features.VOLCANISM)
-        self.assertTrue(all("Silicate Vapour" in v for v in features.BLACK_LAVA))
+        self.assertTrue(all("Silicate Vapour" in v for v in features.SILICATE_GEYSERS))
         for pick in features.PICKS.values():
             self.assertIn(pick.key, features.SHORT)
 
@@ -72,13 +72,51 @@ class PickTest(unittest.TestCase):
                                  ("Landable world with an atmosphere", ["2", "4", "7"])])
 
 
+class BlackLavaTest(unittest.TestCase):
+    # Numbers from worlds checked in game on 2026-12-16 (see features.py).
+    def lava(self, temp, atm, co2, sub="High metal content world"):
+        comp = {"Silicates": 100.0 - co2, "Carbon dioxide": co2} if co2 else {"Silicates": 100.0}
+        return body("2", sub=sub, surfaceTemperature=temp, surfacePressure=atm,
+                    atmosphereType="Hot thick Silicate vapour", atmosphereComposition=comp,
+                    volcanismType="Major Silicate Vapour Geysers")
+
+    def black(self, b):
+        return bool(features.PICKS["black_lava"].match(b, features._System([b])))
+
+    def test_in_game_results(self):
+        self.assertTrue(self.black(self.lava(3906, 12656, 0.743)))      # OU-M d8-18 2
+        self.assertTrue(self.black(self.lava(4444, 38870, 2.01)))       # GL-W c18-18 2
+        self.assertTrue(self.black(self.lava(4579, 35206, 0)))          # KO-O d7-22 1
+        self.assertTrue(self.black(self.lava(4404, 30665, 0)))          # HIP 34155 1
+        self.assertFalse(self.black(self.lava(2849, 26477, 0)))         # AK-Y c17-17 1
+        self.assertFalse(self.black(self.lava(3439, 5244, 0)))          # RA-L d9-18 1
+        self.assertFalse(self.black(self.lava(3949, 14529, 2.9)))       # NU-M d8-79 2
+        self.assertFalse(self.black(self.lava(3862, 12697, 11.3)))      # OU-M d8-102 2
+        self.assertFalse(self.black(self.lava(5188, 120972, 0.2)))      # RA-L d9-18 2
+        self.assertFalse(self.black(self.lava(6840, 1446460, 0)))       # OU-M d8-57 1
+        self.assertFalse(self.black(self.lava(4000, 20000, 0, sub="Metal-rich body")))
+
+    def test_search_and_slim(self):
+        pick = features.PICKS["black_lava"]
+        self.assertTrue(pick.confirm)
+        result = {"name": "X 1", "system_name": "X",
+                  "atmosphere_composition": [{"name": "Carbon dioxide", "share": 11.3},
+                                             {"name": "Silicates", "share": 88.7}]}
+        self.assertEqual(pick.likely(result), 0.0)
+        slim = spansh._slim(result)
+        self.assertAlmostEqual(slim["co2"], 11.3)
+        self.assertEqual(pick.likely(slim), 0.0)
+        self.assertEqual(pick.likely({"name": "X 2", "co2": 0.5}), 1.0)
+        self.assertEqual(features.co2_share({"name": "no air"}), 0.0)
+
+
 class NotableTest(unittest.TestCase):
     def test_sights(self):
         found = dict(features.notable(SYS, BODIES))
         self.assertEqual(found["Oxygen or water air landable"], ["2"])
         self.assertEqual(found["Helium-atmosphere landable"], ["4"])
         self.assertEqual(found["Ringed landable"], ["3"])
-        self.assertEqual(found["Black lava world"], ["3"])
+        self.assertEqual(found["Silicate geyser world"], ["3"])
         self.assertEqual(found["Large landable world"], ["4"])
         self.assertEqual(found["Gas giant with life"], ["6"])
         self.assertEqual(found["Close second star"], ["B"])
@@ -87,8 +125,8 @@ class NotableTest(unittest.TestCase):
     def test_text(self):
         self.assertEqual(features.notable_text([]), "—")
         self.assertEqual(features.notable_text([("Ringed landable", ["1", "2"]),
-                                                ("Black lava world", ["3"])]),
-                         "2 · 2× Ringed landable, Black lava world")
+                                                ("Silicate geyser world", ["3"])]),
+                         "2 · 2× Ringed landable, Silicate geyser world")
         self.assertEqual(features.notable_lines([("Ringed landable", ["1", "2"])]),
                          ["Ringed landable: 1, 2"])
 

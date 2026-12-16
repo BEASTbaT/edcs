@@ -87,9 +87,9 @@ It works with direct claims and bridge targets alike.
 | Group | You can ask for |
 |---|---|
 | Any notable sight | Systems with at least one of the notable sights below |
-| Worlds | Earth-like, water or ammonia world; pink water world; three or more Earth-like worlds; six or more water worlds; an Earth-like world orbiting a planet; ringed Earth-like, water or ammonia world; terraformable metal-rich body |
+| Worlds | Earth-like, water or ammonia world; pink water world; three or more Earth-like worlds; six or more water worlds; an Earth-like world orbiting a planet; ringed Earth-like, water or ammonia world; terraformable metal-rich body; black lava world |
 | Gas giants | With life; water giant; helium or helium-rich gas giant |
-| Landable worlds | Any atmosphere, oxygen or water air, helium air, its own rings, volcanism, black lava (silicate vapour geysers), large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
+| Landable worlds | Any atmosphere, oxygen or water air, helium air, its own rings, volcanism, silicate vapour geysers, large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
 | Views from the surface | A huge planet fixed in the sky; a binary partner planet filling the sky; an Earth-like, water or ammonia world in the sky; a huge star; an orbit that dives close to its star; a moon inside its planet's rings or seeing them from above; a landable orbiting a neutron star, black hole or white dwarf |
 | Surface life | Brain trees, crystalline shards, sinuous tubers, anemones, Electricae |
 | Rings | Metallic or icy rings |
@@ -97,13 +97,21 @@ It works with direct claims and bridge targets alike.
 | Oddities | A moon of a moon of a moon; arriving at a planet instead of a star |
 
 Some must-haves can't be searched for directly: Spansh can't tell which body
-a moon orbits, whether it is tidally locked, or how much sky something fills.
+a moon orbits, whether it is tidally locked, how much sky something fills, or
+what a planet's air is made of.
 For these, EDCS searches for systems that might have it, then checks the full
 system data and keeps only those that do. A search downloads full data for
 60 candidates, starting with the ones whose search results look most likely
 to pass (a locked moon close to a gas giant, say, rather than an unlocked one
 far out); if more are left, **Check more** downloads the next batch when you
 ask for it.
+
+A **black lava world** is a big high metal content world so hot that its air
+is vaporised rock: jet black with glowing magma, even on its sunlit side. You
+can't land on one. The look needs a surface of about 3,800–4,800 K, an
+atmosphere of 10,000–50,000 atmospheres, and no more than 2.5% carbon dioxide
+in it. Those limits come from visiting 13 of these worlds in game: cooler
+ones look brown, thicker or carbon dioxide-rich ones pale or yellow.
 
 ### Notable sights
 Rare and striking things are pointed out in the **Notable** column, which
@@ -134,14 +142,15 @@ region.
   anemones and Electricae, when they have been scanned.
 - **Rare bodies:** three or more Earth-like worlds or six or more water
   worlds in one system; Earth-like moons; ringed Earth-like, water and
-  ammonia worlds; terraformable metal-rich bodies; water giants and helium
-  gas giants; moons of moons of moons; arriving at a planet.
+  ammonia worlds; terraformable metal-rich bodies; black lava worlds; water
+  giants and helium gas giants; moons of moons of moons; arriving at a
+  planet.
 - **Stars:** black holes, neutron stars, white dwarfs, Wolf-Rayet, carbon and
   giant stars; ringed stars; two stars nearly touching; close second stars.
 - **Other sights:**
   - oxygen-, water- and helium-atmosphere landables;
   - ringed, large, tiny and fast-spinning landables;
-  - black lava worlds;
+  - silicate geyser worlds;
   - gas giants with life.
 
 ### Build for a purpose

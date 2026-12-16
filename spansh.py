@@ -201,7 +201,7 @@ def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
 # What EDCS keeps of each body-search result: names, and what features'
 # ``likely`` ratings read. Bump SLIM_VERSION when this changes, so pages
 # cached in the old shape aren't used.
-SLIM_VERSION = 2
+SLIM_VERSION = 3
 _SLIM_FIELDS = ("semi_major_axis", "radius", "is_rotational_period_tidally_locked",
                 "orbital_inclination")
 
@@ -213,6 +213,8 @@ def _slim(b: dict) -> dict:
                for p in b.get("parents") or [] if isinstance(p, dict)]
     if parents:
         out["parents"] = parents
+    if b.get("atmosphere_composition"):
+        out["co2"] = features.co2_share(b)
     return out
 
 

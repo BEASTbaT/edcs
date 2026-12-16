@@ -50,7 +50,21 @@ VOLCANISM = [
     "Minor Water Geysers", "Minor Water Magma", "Rocky Magma", "Silicate Vapour Geysers",
     "Water Geysers", "Water Magma",
 ]
-BLACK_LAVA = [v for v in VOLCANISM if "Silicate Vapour" in v]
+SILICATE_GEYSERS = [v for v in VOLCANISM if "Silicate Vapour" in v]
+
+# Black lava worlds: jet-black high metal content worlds with glowing magma,
+# seen on the lit side. Not landable. Found from 13 in-game looks at hot
+# HMCs with thick rock-vapour air (2026-12-16); the look needs all three:
+#   temperature: black at 3,906-4,579 K; 2,849 K too light, 3,439 K only close.
+#   pressure: black at 12,656-38,870 atm; 5,244 atm hazy brown, 120,972 atm
+#     pale, 1.4-2.0 million atm an opaque yellow or brown shell.
+#   carbon dioxide: black at 0-2.0%; 2.9% too light, 11.3% pale.
+# Neither the star nor the game's atmosphere label decides it. Called right
+# in advance for Synuefe KO-O d7-22 1 and HIP 34155 1. Spansh's body search
+# ignores atmosphere-composition filters, so the CO2 share is checked here.
+BLACK_LAVA_K = (3800.0, 4800.0)
+BLACK_LAVA_ATM = (10000.0, 50000.0)
+BLACK_LAVA_MAX_CO2 = 2.5
 RING_TYPES = ["Icy", "Metal Rich", "Metallic", "Rocky"]
 STAR_SUBTYPES = [
     "A (Blue-White super giant) Star", "A (Blue-White) Star",
@@ -105,6 +119,27 @@ def _landable(b: dict) -> bool:
 def _volcanism(b: dict) -> str:
     v = b.get("volcanismType") or b.get("volcanism_type") or ""
     return "" if v.lower() in ("", "no volcanism") else v
+
+
+def co2_share(b: dict) -> float:
+    """Percent carbon dioxide in a body's air, from a full record (a dict),
+    a body-search result (a list of name/share) or a slimmed one ("co2")."""
+    if "co2" in b:
+        return float(b["co2"] or 0)
+    comp = b.get("atmosphereComposition") or b.get("atmosphere_composition") or {}
+    if isinstance(comp, list):
+        return next((float(c.get("share") or 0) for c in comp
+                     if isinstance(c, dict) and c.get("name") == "Carbon dioxide"), 0.0)
+    return float(comp.get("Carbon dioxide") or 0)
+
+
+def _black_lava(b: dict, ctx: "_System") -> bool:
+    temp = b.get("surfaceTemperature") or b.get("surface_temperature") or 0
+    atm = b.get("surfacePressure") or b.get("surface_pressure") or 0
+    return (_sub(b) == "High metal content world"
+            and BLACK_LAVA_K[0] <= temp <= BLACK_LAVA_K[1]
+            and BLACK_LAVA_ATM[0] <= atm <= BLACK_LAVA_ATM[1]
+            and co2_share(b) <= BLACK_LAVA_MAX_CO2)
 
 
 def _ring_types(b: dict) -> set[str]:
@@ -526,6 +561,12 @@ def _likely_nested(b: dict) -> float:
     return 1.0 if chain == ["Planet"] * 3 else 0.0
 
 
+def _likely_black_lava(b: dict) -> float:
+    # The search already holds temperature and pressure to the window; only
+    # the CO2 share is left, and the search result carries it.
+    return 1.0 if co2_share(b) <= BLACK_LAVA_MAX_CO2 else 0.0
+
+
 def _range(lo: float, hi: float) -> dict:
     return {"comparison": "<=>", "value": [lo, hi]}
 
@@ -603,6 +644,12 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
          bodies=({**_subtypes("Metal-rich body"),
                   "terraforming_state": {"value": list(TERRAFORMING[:3])}},),
          sight="Terraformable metal-rich body"),
+    Pick("black_lava", "Black lava world (jet black with glowing magma)", "Worlds",
+         "black lava", _black_lava,
+         bodies=({**_subtypes("High metal content world"),
+                  "surface_temperature": _range(*BLACK_LAVA_K),
+                  "surface_pressure": _range(*BLACK_LAVA_ATM)},),
+         confirm=True, likely=_likely_black_lava, sight="Black lava world"),
 
     Pick("gg_life", "Gas giant with life", "Gas giants", "gas giant with life",
          _subtype_is(*LIFE_GIANTS), systems=(_subtypes(*LIFE_GIANTS),),
@@ -630,10 +677,11 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
     Pick("volcanic", "Volcanic landable world", "Landable worlds", "volcanic",
          lambda b, ctx: _landable(b) and bool(_volcanism(b)),
          bodies=({**_LANDABLE, "volcanism_type": {"value": VOLCANISM}},)),
-    Pick("lava", "Black lava world (silicate vapour geysers)", "Landable worlds", "black lava",
-         lambda b, ctx: _landable(b) and _volcanism(b) in BLACK_LAVA,
-         bodies=({**_LANDABLE, "volcanism_type": {"value": BLACK_LAVA}},),
-         sight="Black lava world"),
+    # Key kept as "lava" so saved searches keep meaning the same thing.
+    Pick("lava", "Silicate geyser world (silicate vapour geysers)", "Landable worlds",
+         "silicate geysers", lambda b, ctx: _landable(b) and _volcanism(b) in SILICATE_GEYSERS,
+         bodies=({**_LANDABLE, "volcanism_type": {"value": SILICATE_GEYSERS}},),
+         sight="Silicate geyser world"),
     Pick("large", f"Large landable world ({LARGE_LANDABLE_KM:,.0f} km radius or more)",
          "Landable worlds", "large landable",
          lambda b, ctx: _landable(b) and (b.get("radius") or 0) >= LARGE_LANDABLE_KM,
