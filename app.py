@@ -1419,7 +1419,10 @@ class App(tk.Tk):
                          est.done / est.total if est.total > 1 else None)
         self.after(250, self._tick_loading)
 
-    def _row_values(self, s: scoring.SystemScore) -> list:
+    def _row_values(self, s: scoring.SystemScore, full_route: bool = False) -> list:
+        """The table's cells for a system. With full_route the route names
+        every step, for copying and exporting; the table has room for the
+        first claim only."""
         iid = str(s.id64)
         plan = self.plans.get(iid)
         hv = ", ".join(sorted(set(s.high_value_worlds)))
@@ -1441,10 +1444,15 @@ class App(tk.Tk):
             bridges, route = "0", "directly claimable"
         elif plan is None:
             bridges = f"≥{bridging.min_bridges(s.nearest_populated)}"
-            route = "planning…" if iid in self.planning else "not planned (select row)"
+            if iid in self.planning:
+                route = "planning…"
+            else:   # "select row" is for the table; a file just says so
+                route = "not planned yet" if full_route else "not planned (select row)"
         elif plan.status == "ok":
             bridges = str(plan.count) + (" ⚠" if plan.competing else "")
-            route = (f"{'⚠ race · ' if plan.competing else ''}first: {plan.first_claim}"
+            steps = (export.route_steps(plan, s.name) if full_route
+                     else f"first: {plan.first_claim}")
+            route = (f"{'⚠ race · ' if plan.competing else ''}{steps}"
                      f" · avg bridge {plan.avg_bridge_score:.1f}/10")
         elif plan.status == "direct":
             bridges, route = "0", "directly claimable"
@@ -2034,7 +2042,7 @@ class App(tk.Tk):
         rows, notes = [], []
         for iid in iids:
             s = self.results[iid]
-            values = dict(zip(every, (str(v) for v in self.tree.item(iid, "values"))))
+            values = dict(zip(every, (str(v) for v in self._row_values(s, full_route=True))))
             values["name"] = s.name
             row_notes = []
             if self._is_flagged(s.id64):

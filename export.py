@@ -14,6 +14,8 @@ import csv
 import io
 import re
 
+import bridging
+
 # Shown in the table when there's nothing or it isn't known; left out of
 # the chat text, which is long enough already.
 EMPTY = ("", "—", "?")
@@ -38,6 +40,16 @@ def as_text(headings: list[str], rows: list[list[str]], notes: list[list[str]],
         # Cells already use "·" inside them, so fields are split by "|".
         blocks.append(f"{row[name_col]}\n{' | '.join(parts)}")
     return "\n\n".join(blocks) + "\n"
+
+
+def route_steps(plan: bridging.BridgePlan, target: str) -> str:
+    """Every step of a planned bridge route, for copying and exporting:
+    start → each bridge (jump to it, bridge score) → target (last jump)."""
+    parts = [plan.anchor_name] if plan.anchor_name else []
+    parts += [f"{b.name} ({b.hop_ly:.1f} LY, bridge {b.score:.1f}/10)"
+              for b in plan.bridges]
+    parts.append(f"{target} ({plan.final_hop_ly:.1f} LY)")
+    return " → ".join(parts)
 
 
 def _cell(value) -> str:
