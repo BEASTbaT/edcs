@@ -43,6 +43,8 @@ import state
 import theme
 import updater
 import version
+import watchlist
+import watchview
 from loading import LoadingCard
 from routeview import RouteNode, RouteView
 
@@ -62,6 +64,7 @@ def on_edge(hop_ly: float) -> bool:
 
 FLAG_MARK = "⚑ "   # shown before the name of a system the player flagged
 RAVEN_MARK = "⚠ "  # ...and of one with a published Raven Colonial nickname
+WATCH_MARK = "★ "  # ...and of one on the player's watchlist
 COLONISED_MARK = " ◇"  # after a system only treated as colonised (Treat as colonised)
 
 COLUMNS = {
@@ -136,6 +139,11 @@ class App(tk.Tk):
         self._loading_text = ""
         self._back: dict | None = None        # results to return to after a targeted search
         self.flags = state.load_flags()       # systems the player marked unavailable
+        self.watch = state.load_watch()       # systems the player keeps an eye on
+        self._watch_win: watchview.WatchWindow | None = None
+        self._watch_thread: threading.Thread | None = None
+        self._watch_keep: set[str] = set()      # rows whose next route the watchlist keeps
+        self._watch_opened: str | None = None   # watched system opened from the Watchlist
         raven.load_cached()                   # Raven nicknames saved on disk; no network
         raven.load_cached_systems()           # Raven per-system answers from the last 12 h
         self._raven_after: str | None = None  # pending select-and-wait Raven check
@@ -149,6 +157,7 @@ class App(tk.Tk):
         self._on_purpose_change()
         self._apply_columns(MODE_DIRECT, purposes.NONE_KEY)
         self._show_detail(None)
+        self._update_watch_btn()   # news from a check before EDCS was last closed
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # Tk maps Ctrl+A to "start of line" (<<LineStart>>) on Linux; make it
         # Tk's own <<SelectAll>> instead, plus direct bindings as a fallback.
@@ -161,6 +170,7 @@ class App(tk.Tk):
                 self.bind_class(cls, seq, self._select_all)
         self.after(100, self._poll_queue)
         self.after(150, self._restore_last_session)
+        self.after(2500, self._startup_watch_check)
         updater.cleanup_previous()
         self.prefs = state.load_prefs()
         if self.prefs["check_updates"]:
@@ -212,6 +222,10 @@ class App(tk.Tk):
         ttk.Button(hdr, text="About", style="Small.TButton",
                    command=self._show_about).pack(side="right", anchor="s",
                                                   padx=(0, 14), pady=(0, 2))
+        # Turns orange with a count when a check found something new.
+        self.watch_btn = ttk.Button(hdr, text="★ Watchlist", style="Small.TButton",
+                                    command=self.show_watchlist)
+        self.watch_btn.pack(side="right", anchor="s", padx=(0, 6), pady=(0, 2))
         # Shown only when a newer release exists.
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
@@ -380,7 +394,8 @@ class App(tk.Tk):
                           ("Targeted search", self.target_selected),
                           ("Refresh live", self.refresh_selected),
                           ("Plan bridge", self.plan_selected),
-                          ("⚑ Flag unavailable", self.flag_selected),
+                          ("★ Watch", self.watch_selected),
+                          ("⚑ Unavailable", self.flag_selected),
                           ("Unflag", self.unflag_selected)):
             ttk.Button(acts, text=text, style="Small.TButton",
                        command=cmd).pack(side="left", padx=2)
@@ -760,13 +775,21 @@ class App(tk.Tk):
         if self._busy():
             self._status("Wait for the current search to finish (or press Esc).")
             return
-        back = self._snapshot() if self.result_mode != MODE_TARGET else self._back
-        back_more = self._more if self.result_mode != MODE_TARGET else self._back_more
-        anchor = self._anchor()   # a row from a Treat as colonised search keeps it
-        self.target_var.set(s.name)
+        # A row from a Treat as colonised search keeps it.
+        self._open_target(s.name, self._anchor())
+
+    def _open_target(self, name: str, anchor: dict | None) -> None:
+        """Targeted search on ``name``, keeping the current results so Back
+        can return to them."""
+        if self.result_mode != MODE_TARGET:
+            back = self._snapshot() if self.results else None
+            back_more = self._more if self.results else None
+        else:
+            back, back_more = self._back, self._back_more
+        self.target_var.set(name)
         self.mode_var.set(MODE_TARGET)
         self._on_mode_change()
-        self._start_target_search(s.name, anchor)
+        self._start_target_search(name, anchor)
         self._back, self._back_more = back, back_more
         self._update_back_button()
 
@@ -1426,6 +1449,13 @@ class App(tk.Tk):
                     self.progress["maximum"] = total
                     self.progress["value"] = done
                     self.estimator.progress(done, total)
+                elif kind == "watched":
+                    self._on_watch_result(*msg[1:])
+                elif kind == "watch_failed":
+                    self._watch_thread = None
+                    if msg[2]:
+                        self._status(f"Couldn't check the watchlist: {msg[1]}")
+                    self._refresh_watch_window()
                 elif kind == "live":
                     self._set_live(msg[1], msg[2], msg[3])
                 elif kind == "raven":
@@ -1465,6 +1495,7 @@ class App(tk.Tk):
                 elif kind == "done":
                     self._status(msg[1])
                     self._finish()
+                    self._watch_after_open()
                     self._schedule_save()
                     if not self.cancel_event.is_set():
                         self._on_select()  # plan a row picked while busy
@@ -1627,6 +1658,7 @@ class App(tk.Tk):
             return  # results were replaced by a newer search
         self.plans[iid] = plan
         self._schedule_save()
+        self._watch_route(iid, plan)
         s = self.results[iid]
         bridging.apply_route(s, plan)
         if s.claimed and self.result_mode != MODE_TARGET:
@@ -1773,7 +1805,9 @@ class App(tk.Tk):
                 return 99.0
             return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
         if key == "name":
-            return raw.removeprefix(FLAG_MARK).removeprefix(RAVEN_MARK).lower()
+            for mark in (FLAG_MARK, WATCH_MARK, RAVEN_MARK):
+                raw = raw.removeprefix(mark)
+            return raw.lower()
         if key == "notable":  # "3 · ..." -> 3 kinds of sight; "—" none; "?" unknown
             m = re.match(r"(\d+)", raw)
             return float(m.group(1)) if m else (0.0 if raw == "—" else float("-inf"))
@@ -2210,6 +2244,8 @@ class App(tk.Tk):
             row_notes = []
             if self._is_flagged(s.id64):
                 row_notes.append("you flagged it unavailable")
+            if iid in self.watch["systems"]:
+                row_notes.append("on your watchlist")
             if raven.has_activity(s.id64):
                 row_notes.append("Raven Colonial shows a nickname, architect or structures")
             if self._as_colonised(iid):
@@ -2402,6 +2438,8 @@ class App(tk.Tk):
             messagebox.showerror("Invalid input", "Max bridges must be between 1 and 10.")
             return
         self.result_max_bridges = max(self.result_max_bridges, max_bridges)
+        if iid in self.watch["systems"]:
+            self._watch_keep.add(iid)   # you asked for this route: keep it
         self.plans.pop(iid, None)
         bridging.apply_route(s, None)   # back to "at least N" until re-planned
         self.planning.add(iid)
@@ -2410,12 +2448,249 @@ class App(tk.Tk):
         self._start_worker(self._plan_worker, iid, max_bridges,
                            plan=[("routes", 1), ("bridgecheck", max_bridges)])
 
+    # ----------------------------------------------------------- watchlist --
+    def _save_watch(self) -> None:
+        try:
+            state.save_watch(self.watch)
+        except OSError as exc:
+            self._status(f"Couldn't save the watchlist: {exc}")
+        self._update_watch_btn()
+
+    def _update_watch_btn(self) -> None:
+        new = watchlist.unseen(self.watch["systems"])
+        self.watch_btn.configure(text=f"★ Watchlist ({new} new)" if new else "★ Watchlist",
+                                 style="SmallAccent.TButton" if new else "Small.TButton")
+
+    def watch_selected(self) -> None:
+        """Watch the selected systems, with the route planned to each; if
+        they're all watched already, stop watching them."""
+        iids = [i for i in self.tree.selection() if i in self.results]
+        if not iids:
+            self._status("Select one or more systems to watch (Ctrl or Shift + click "
+                         "for several).")
+            return
+        systems = self.watch["systems"]
+        names = [self.results[i].name for i in iids]
+        what = names[0] if len(names) == 1 else f"{len(names)} systems"
+        if all(i in systems for i in iids):
+            for i in iids:
+                systems.pop(i, None)
+            self._save_watch()
+            self._redraw_rows()
+            self._refresh_watch_window()
+            self._status(f"Stopped watching {what}.")
+            return
+        new = [i for i in iids if i not in systems]
+        if len(systems) + len(new) > watchlist.MAX_WATCHED:
+            self._status(f"The watchlist holds {watchlist.MAX_WATCHED} systems; remove some "
+                         "in Watchlist first.")
+            return
+        anchor = self._anchor()
+        for i in iids:
+            s, plan = self.results[i], self.plans.get(i)
+            if (plan is None and self.result_mode != MODE_DIRECT
+                    and bridging.min_bridges(s.nearest_populated) > 0):
+                plan = None   # no route yet: one planned later isn't kept until asked
+            elif plan is None:
+                plan = bridging.BridgePlan(status="direct")
+            taken = {}
+            if plan is not None and plan.status == "ok":
+                for b in plan.bridges:
+                    why = watchlist.live_reason(self._live.get(b.id64) or {})
+                    if why:
+                        taken[str(b.id64)] = why
+            hit = self.hits.get(i) or {}
+            locked = ("it needs a permit" if hit.get("needs_permit")
+                      else spansh.locked_by_game(hit) if hit else "")
+            entry = watchlist.make_entry(
+                s.id64, s.name, anchor=anchor, plan=plan, claimed=s.claimed or "",
+                raven=raven.describe(s.id64), taken=taken, locked=locked)
+            old = systems.get(i)
+            if old is not None:
+                # Watched again from these results: their start and route now,
+                # keeping its history.
+                for k in ("added_at", "alerts", "seen", "checked_at"):
+                    entry[k] = old.get(k, entry[k])
+                if plan is None:
+                    entry["bridges"], entry["route_from"] = old["bridges"], old["route_from"]
+                    entry["taken"] = old.get("taken", {})
+            systems[i] = entry
+        self._save_watch()
+        self._redraw_rows()
+        self._refresh_watch_window()
+        self._status(f"Watching {what}. EDCS re-checks the watchlist when it starts; "
+                     "Watchlist → Check now does it any time.")
+
+    def _watch_after_open(self) -> None:
+        """A watched system opened from the Watchlist was just looked up:
+        keep its fresh route and check it (and its bridges) now. The records
+        the targeted search fetched are reused, so this costs Spansh nothing."""
+        key, self._watch_opened = self._watch_opened, None
+        self._watch_keep.discard(key or "")
+        entry = self.watch["systems"].get(key or "")
+        if entry is None or self.cancel_event.is_set():
+            return
+        s = self.results.get(key)
+        if (s is not None and key not in self.plans and not s.claimed
+                and bridging.min_bridges(s.nearest_populated) == 0):
+            # In claim range now: the bridges kept for it are no longer needed.
+            if watchlist.set_route(entry, bridging.BridgePlan(status="direct")):
+                self._save_watch()
+        self.check_watchlist(manual=False, only=[key])
+
+    def _watch_route(self, iid: str, plan: bridging.BridgePlan) -> None:
+        """A watched system got a route the player asked for (Plan bridge,
+        or Open from the Watchlist): keep its bridges from now on, if it was
+        planned from the same start as when it was watched."""
+        entry = self.watch["systems"].get(iid)
+        if entry is None or iid not in self._watch_keep:
+            return   # a route EDCS re-planned on its own: the news stays
+        self._watch_keep.discard(iid)
+        if (entry.get("anchor") or {}).get("id64") != (self._anchor() or {}).get("id64"):
+            return
+        if watchlist.set_route(entry, plan):
+            self._save_watch()
+            self._refresh_watch_window()
+
+    def show_watchlist(self) -> None:
+        if self._watch_win is not None and self._watch_win.winfo_exists():
+            self._watch_win.lift()
+        else:
+            self._watch_win = watchview.WatchWindow(
+                self, self.watch, self.fonts, on_open=self._watch_open,
+                on_remove=self._watch_remove,
+                on_check=lambda: self.check_watchlist(manual=True))
+        self._mark_watch_seen()
+        self._refresh_watch_window()
+
+    def _mark_watch_seen(self) -> None:
+        win = self._watch_win
+        for key, entry in self.watch["systems"].items():
+            if not entry.get("seen", True):
+                if win is not None:
+                    win.fresh.add(key)   # stays bold while the window is open
+                entry["seen"] = True
+        self._save_watch()
+
+    def _refresh_watch_window(self) -> None:
+        win = self._watch_win
+        if win is not None and win.winfo_exists():
+            win.refresh(checking=bool(self._watch_thread and self._watch_thread.is_alive()))
+
+    def _watch_open(self, key: str) -> None:
+        entry = self.watch["systems"].get(key)
+        if entry is None:
+            return
+        if self._busy():
+            self._status("Wait for the current search to finish (or press Esc).")
+            return
+        self._watch_keep.add(key)    # Open re-plans: that route is the one to keep
+        self._watch_opened = key
+        self._open_target(entry["name"], entry.get("anchor"))
+
+    def _watch_remove(self, keys: list[str]) -> None:
+        systems = self.watch["systems"]
+        names = [systems.pop(k)["name"] for k in keys if k in systems]
+        if not names:
+            return
+        self._save_watch()
+        self._redraw_rows()
+        self._refresh_watch_window()
+        self._status(f"Stopped watching {names[0] if len(names) == 1 else f'{len(names)} systems'}.")
+
+    def _startup_watch_check(self) -> None:
+        if self.watch["systems"] and watchlist.due(self.watch.get("checked_at")):
+            self.check_watchlist(manual=False)
+
+    def check_watchlist(self, manual: bool = True, only: list[str] | None = None) -> None:
+        """Re-check every watched system (or just ``only``) and the bridges
+        kept for it, in a thread of its own so it never holds up a search."""
+        systems = self.watch["systems"]
+        if only is not None:
+            systems = {k: e for k, e in systems.items() if k in only}
+        if not systems:
+            if manual:
+                self._status("Nothing watched yet. Select systems and press ★ Watch.")
+            return
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            return
+        targets, every = watchlist.ids_to_check(systems)
+        self._watch_thread = threading.Thread(
+            target=self._watch_worker, args=(targets, every, manual, only is None),
+            daemon=True)
+        self._watch_thread.start()
+        if manual:
+            bridges = len(every) - len(targets)
+            self._status(f"Checking {len(targets)} watched system"
+                         f"{'s' if len(targets) != 1 else ''}"
+                         + (f" and {bridges} bridges" if bridges else "") + "…")
+        self._refresh_watch_window()
+
+    def _watch_worker(self, targets: list[int], every: list[int], manual: bool,
+                      full: bool) -> None:
+        q = self.msg_queue
+        try:
+            records = spansh.fetch_live_records(every)
+            if every and not records:
+                raise spansh.SpanshError("Spansh didn't answer for any of them")
+            known = {}
+            for t in targets:
+                # Within Raven's own cache and limits. Only an answer counts:
+                # a skipped or failed fetch says nothing new.
+                if raven.fetch_system(t) is not None:
+                    known[t] = raven.describe(t)
+            q.put(("watched", records, known, manual, full, targets, every))
+        except Exception as exc:
+            q.put(("watch_failed", neterrors.short(exc), manual))
+
+    def _on_watch_result(self, records: dict[int, dict], raven_text: dict[int, str],
+                         manual: bool, full: bool, targets: list[int],
+                         every: list[int]) -> None:
+        self._watch_thread = None
+        now = time.time()
+        found = []
+        for entry in self.watch["systems"].values():
+            found += watchlist.apply_check(entry, records, raven_text, now)
+        missed = [t for t in targets if t not in records]
+        missed_bridges = len([i for i in every if i not in records]) - len(missed)
+        if full and not missed:
+            self.watch["checked_at"] = now   # the start-up check can wait an hour
+        for id64, rec in records.items():
+            if id64 in self._live:
+                self._live[id64] = rec        # newer than what the results hold
+        if self._watch_win is not None and self._watch_win.winfo_exists():
+            self._mark_watch_seen()   # the player is looking at it
+        self._save_watch()
+        # Rows on screen get the fresh claim status too.
+        for id64, rec in records.items():
+            iid = str(id64)
+            if iid in self.results and self.tree.exists(iid):
+                self._live[id64] = rec
+                hit = self.hits.get(iid) or rec
+                self._set_live(iid, spansh.claim_problem(spansh.overlay_live(hit, rec)),
+                               rec.get("updated_at", ""))
+        self._refresh_watch_window()
+        gaps = []
+        if missed:
+            gaps.append(f"{len(missed)} watched system{'s' if len(missed) != 1 else ''}")
+        if missed_bridges > 0:
+            gaps.append(f"{missed_bridges} bridge{'s' if missed_bridges != 1 else ''}")
+        gap = (f" Spansh didn't answer for {' and '.join(gaps)}; try Check now again."
+               if gaps else "")
+        if found:
+            more = f" (and {len(found) - 1} more: see ★ Watchlist)" if len(found) > 1 else ""
+            self._status(f"Watchlist: {found[0]}{more}.{gap}")
+        elif manual:
+            self._status(f"Checked {len(targets) - len(missed)} watched systems: nothing "
+                         f"has changed.{gap}")
+
     # --------------------------------------------------------------- flags --
     def _is_flagged(self, id64) -> bool:
         return str(id64) in self.flags
 
     def _name_marks(self, id64) -> str:
         return ((FLAG_MARK if self._is_flagged(id64) else "")
+                + (WATCH_MARK if str(id64) in self.watch["systems"] else "")
                 + (RAVEN_MARK if raven.has_activity(id64) else ""))
 
     def _near_colonised(self, iid: str) -> bool:

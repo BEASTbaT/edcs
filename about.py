@@ -26,7 +26,9 @@ PRIVACY_URL = f"{REPO_URL}#privacy-policy"
 
 PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in "
            "your last session when you reopen it, downloads Raven Colonial's public "
-           "list of system nicknames and asks Raven about systems you select, and "
+           "list of system nicknames and asks Raven about systems you select, re-checks "
+           "the systems on your watchlist with both when EDCS starts (at most once an "
+           "hour) and when you ask, and "
            "(if the option below is on) asks GitHub at start-up whether a newer "
            "version exists, and once after an update fetches what's new in it. It "
            "sends no personal data or game files, and has no analytics or tracking.")

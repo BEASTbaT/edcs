@@ -26,6 +26,7 @@ import bridging
 import purposes
 import scoring
 import version
+import watchlist
 
 FORMAT = 1
 
@@ -137,6 +138,33 @@ def load_flags() -> dict[str, dict]:
 
 def save_flags(flags: dict[str, dict]) -> None:
     _write_json(flags_path(), stamp({"systems": flags, "saved_at": time.time()}))
+
+
+def watch_path() -> str:
+    return os.path.join(config_dir(), "watchlist.json")
+
+
+def load_watch() -> dict:
+    """The watchlist (see watchlist.py): {"systems": {id64: entry},
+    "checked_at": time of the last check}."""
+    data = _read_json(watch_path()) or {}
+    systems = data.get("systems")
+    if not isinstance(systems, dict):
+        systems = {}
+    clean = {}
+    for key, entry in systems.items():
+        entry = watchlist.normalise(key, entry)
+        if entry is not None:
+            clean[str(entry["id64"])] = entry
+    checked = data.get("checked_at")
+    return {"systems": clean,
+            "checked_at": checked if isinstance(checked, (int, float)) else None}
+
+
+def save_watch(data: dict) -> None:
+    _write_json(watch_path(), stamp({"systems": data.get("systems") or {},
+                                     "checked_at": data.get("checked_at"),
+                                     "saved_at": time.time()}))
 
 
 def stamp(snapshot: dict) -> dict:

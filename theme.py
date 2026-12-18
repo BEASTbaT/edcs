@@ -120,6 +120,12 @@ def apply(root: tk.Tk) -> Fonts:
            foreground=[("disabled", MUTED)],
            bordercolor=[("disabled", ACCENT_DIM)])
     st.configure("Small.TButton", font=fonts.small, padding=(9, 3))
+    # A small button asking for attention (the Watchlist has news).
+    st.configure("SmallAccent.TButton", background=ACCENT, foreground=ON_ACCENT,
+                 bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
+                 font=fonts.small, padding=(9, 3))
+    st.map("SmallAccent.TButton",
+           background=[("pressed", ACCENT), ("active", ACCENT_HOVER)])
     st.configure("Copy.TButton", font=fonts.small, padding=(6, 0), background=SURFACE,
                  lightcolor=SURFACE, darkcolor=SURFACE, foreground=MUTED)
     st.map("Copy.TButton", foreground=[("active", ACCENT)])

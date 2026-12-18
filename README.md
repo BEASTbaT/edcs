@@ -207,7 +207,7 @@ what Raven will show and why.
 - **A colour key** under the results: orange for the top three, yellow when
   someone else is claiming nearby, grey for claimed or unreachable systems,
   red for systems you flagged.
-- **Flag unavailable** marks the selected systems as not claimable when the
+- **⚑ Unavailable** marks the selected systems as not claimable when the
   game refuses a claim but Spansh shows no reason. Flagged systems stay in
   your results, shown in red with a ⚑ before the name. The bridge planner
   never uses a flagged system as a bridge. Each bridge in a route also has
@@ -236,6 +236,23 @@ Spansh last heard about it.
 While a search runs, the results area shows what's happening, how far along
 it is and roughly how many seconds are left. The estimate learns how fast
 searches run on your connection, so it gets better the more you use it.
+
+### Watch your targets
+Bridge chains take days to build, so losing the target, or a bridge on the
+way, halfway through hurts. Select systems and press **★ Watch** to keep an
+eye on them (up to 25). The route planned to each is kept too, and its
+bridges are watched with it. Press **★ Watch** again to stop.
+
+EDCS re-checks the watchlist when it starts (at most once an hour) and
+whenever you press **Check now** in the **★ Watchlist** window. When
+something changes (a system claimed, a bridge on its route taken, someone
+naming or planning it on Raven Colonial), the ★ Watchlist button turns orange
+and says how many systems have news. **Open** looks a system up again and
+re-plans its route around anything taken.
+
+Spansh only learns about a claim once someone's game reports that system, so
+a quiet area can take a while to show one. The watchlist is kept on your
+computer only.
 
 ### Kind to the services it uses
 EDCS keeps the full system data it downloads from Spansh in a cache on your
