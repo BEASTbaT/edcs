@@ -1671,6 +1671,7 @@ class App(tk.Tk):
         self.planning.discard(iid)
         if not self.tree.exists(iid):
             return  # results were replaced by a newer search
+        plan.avoided = bridging.carry_avoided(self.plans.get(iid), plan, self._is_flagged)
         self.plans[iid] = plan
         self._schedule_save()
         self._watch_route(iid, plan)
@@ -2183,6 +2184,7 @@ class App(tk.Tk):
         if plan.status != "ok":
             self.route_view.message(plan.message)
             self._write(plan.message + "\n", "bad")
+            self._avoided_detail(plan)
             return
 
         pretend = plan.anchor_pretend
@@ -2232,7 +2234,22 @@ class App(tk.Tk):
         self._write(s.name, "bold")
         self._copy_button(s.name, "target system")
         self._write(f"  {plan.final_hop_ly:.1f} LY hop\n", "muted")
+        self._avoided_detail(plan)
         self._build_plan(plan)
+
+    def _avoided_detail(self, plan: bridging.BridgePlan) -> None:
+        """Systems the player flagged that this route goes around, with an
+        Unflag button: unflagging re-plans the route so it may use them."""
+        avoided = [a for a in plan.avoided if self._is_flagged(a["id64"])]
+        if not avoided:
+            return
+        self._write("AVOIDED\n", "section")
+        for a in avoided:
+            self._write("⚑ ", "bad")
+            self._write(a["name"], "bold")
+            self._copy_button(a["name"], "flagged system")
+            self._flag_button(a["id64"], a["name"])
+            self._write("  flagged by you, so this route goes around it\n", "muted")
 
     def _build_plan(self, plan: bridging.BridgePlan) -> None:
         """What the chain takes to build, and the rules that catch people out."""
@@ -2941,6 +2958,8 @@ class App(tk.Tk):
                      if flag else f"Removed the flag from {what}.")
         if flag:
             self._replan_flagged_routes(what)
+        else:
+            self._replan_unflagged_routes({int(iid) for iid, _ in items}, what)
 
     def _replan_flagged_routes(self, what: str) -> None:
         """Re-plan every route that now runs through a flagged bridge."""
@@ -2955,23 +2974,38 @@ class App(tk.Tk):
         for iid in iids:
             self.planning.add(iid)
         self._start_worker(self._replan_worker, iids, self.result_max_bridges,
-                           plan=[("routes", len(iids))])
+                           "around your flagged system", plan=[("routes", len(iids))])
 
-    def _replan_worker(self, iids: list[str], max_bridges: int) -> None:
+    def _replan_unflagged_routes(self, ids: set[int], what: str) -> None:
+        """Re-plan the routes that went around a system the player has just
+        unflagged, so they may use it again."""
+        iids = [iid for iid, p in self.plans.items()
+                if iid in self.hits and any(a["id64"] in ids for a in p.avoided)]
+        if not iids:
+            return
+        if self._busy():
+            self._status(f"Removed the flag from {what}. {len(iids)} route(s) went around "
+                         "it; press Plan bridge on them once the search finishes.")
+            return
+        for iid in iids:
+            self.planning.add(iid)
+        self._start_worker(self._replan_worker, iids, self.result_max_bridges,
+                           f"now that {what} is unflagged", plan=[("routes", len(iids))])
+
+    def _replan_worker(self, iids: list[str], max_bridges: int,
+                       why: str = "around your flagged system") -> None:
         q = self.msg_queue
         done = 0
         try:
             q.put(("phase", "routes", len(iids)))
             for n, iid in enumerate(iids):
                 hit = self.hits[iid]
-                q.put(("status", f"Re-planning the route to {hit['name']} around "
-                                 "your flagged system"))
+                q.put(("status", f"Re-planning the route to {hit['name']} {why}"))
                 q.put(("progress", n, len(iids)))
                 plan = self._plan(hit, max_bridges, self._anchor())
                 q.put(("route", iid, plan))
                 done += 1
-            q.put(("idle", f"Re-planned {done} route{'s' if done != 1 else ''} "
-                           "around your flagged system."))
+            q.put(("idle", f"Re-planned {done} route{'s' if done != 1 else ''} {why}."))
         except bridging.RouteCancelled:
             for iid in iids[done:]:
                 q.put(("route_cancelled", iid))

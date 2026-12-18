@@ -81,6 +81,24 @@ def apply_route(s: "scoring.SystemScore", plan: "BridgePlan | None") -> None:
         s.score = None
 
 
+def carry_avoided(old: "BridgePlan | None", new: "BridgePlan",
+                  is_flagged: Callable[[int], bool]) -> list[dict]:
+    """The flagged systems ``new`` (a re-plan of ``old``) goes around: what
+    ``old`` already avoided plus its own bridges the player has since
+    flagged, while they're still flagged and not back in the route."""
+    keep: dict[int, dict] = {}
+    if old is not None:
+        for a in old.avoided:
+            if is_flagged(a["id64"]):
+                keep[a["id64"]] = {"name": a["name"], "id64": a["id64"]}
+        if old.status == "ok":
+            for b in old.bridges:
+                if is_flagged(b.id64):
+                    keep[b.id64] = {"name": b.name, "id64": b.id64}
+    in_route = {b.id64 for b in new.bridges}
+    return [a for k, a in keep.items() if k not in in_route]
+
+
 def _distance(a: dict, b: dict) -> float:
     return math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"]))
 
@@ -116,6 +134,9 @@ class BridgePlan:
     # x, y, z, distance and kind ("populated" or "claim").
     competitors: list[dict] = field(default_factory=list)
     anchor_xyz: list[float] | None = None   # the start's position, if known
+    # Systems the player flagged that this route was re-planned around, as
+    # dicts of name and id64, so they can be unflagged again from the route.
+    avoided: list[dict] = field(default_factory=list)
     queries: int = 0
     message: str = ""
 

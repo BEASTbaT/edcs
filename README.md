@@ -228,7 +228,9 @@ what Raven will show and why.
   your results, shown in red with a ⚑ before the name. The bridge planner
   never uses a flagged system as a bridge. Each bridge in a route also has
   its own Flag button: flag one the game refused and the route is re-planned
-  around it. **Unflag** removes a flag. Flags are stored only on your
+  around it. The flagged system stays listed under **Avoided** in that route
+  with an Unflag button, so a flag set by mistake is easy to undo, and the
+  route is planned again with it back in play. **Unflag** removes a flag. Flags are stored only on your
   computer and aren't shared with anyone.
 - **A ⚠ before the name** means [Raven Colonial](https://ravencolonial.com)
   shows someone at work there: a published system nickname, a CMDR assigned

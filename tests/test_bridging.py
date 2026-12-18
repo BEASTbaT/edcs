@@ -220,5 +220,47 @@ class ApplyRouteTest(unittest.TestCase):
         self.assertEqual((s.bridges, s.score), (0, 100.0))
 
 
+
+
+class CarryAvoidedTest(unittest.TestCase):
+    """A re-planned route remembers the flagged systems it goes around, so
+    the player can unflag them from the route again."""
+
+    def plan(self, *bridges, avoided=()):
+        return bridging.BridgePlan(
+            status="ok", avoided=[dict(a) for a in avoided],
+            bridges=[bridging.BridgeStep(name=n, id64=i, nearest_populated=10.0)
+                     for n, i in bridges])
+
+    def test_flagged_bridge_is_remembered(self):
+        old = self.plan(("A", 1), ("B", 2))
+        new = self.plan(("A", 1), ("C", 3))
+        got = bridging.carry_avoided(old, new, lambda i: i == 2)
+        self.assertEqual(got, [{"name": "B", "id64": 2}])
+
+    def test_survives_a_second_replan(self):
+        old = self.plan(("A", 1), ("C", 3), avoided=[{"name": "B", "id64": 2}])
+        new = self.plan(("D", 4), ("E", 5))
+        got = bridging.carry_avoided(old, new, lambda i: i in (2, 3))
+        self.assertEqual(sorted(a["id64"] for a in got), [2, 3])
+
+    def test_unflagged_or_back_in_the_route_is_dropped(self):
+        old = self.plan(("A", 1), avoided=[{"name": "B", "id64": 2},
+                                           {"name": "C", "id64": 3}])
+        new = self.plan(("C", 3))
+        got = bridging.carry_avoided(old, new, lambda i: i == 3)   # B unflagged
+        self.assertEqual(got, [])
+
+    def test_kept_when_no_route_is_left(self):
+        old = self.plan(("A", 1))
+        new = bridging.BridgePlan(status="none", message="no route")
+        got = bridging.carry_avoided(old, new, lambda i: i == 1)
+        self.assertEqual(got, [{"name": "A", "id64": 1}])
+
+    def test_first_plan_avoids_nothing(self):
+        self.assertEqual(bridging.carry_avoided(None, self.plan(("A", 1)), lambda i: True),
+                         [])
+
+
 if __name__ == "__main__":
     unittest.main()
