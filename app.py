@@ -62,6 +62,7 @@ def on_edge(hop_ly: float) -> bool:
 
 FLAG_MARK = "⚑ "   # shown before the name of a system the player flagged
 RAVEN_MARK = "⚠ "  # ...and of one with a published Raven Colonial nickname
+COLONISED_MARK = " ◇"  # after a system only treated as colonised (Treat as colonised)
 
 COLUMNS = {
     "score": ("SCORE", 80, "e"),
@@ -229,6 +230,20 @@ class App(tk.Tk):
         row.pack(fill="x")
 
         box = self.ref_box = self._field(row, "REFERENCE SYSTEM")
+        # Treat as colonised sits on the label's line, so the entries below
+        # still line up: the reference counts as inhabited for the search,
+        # to see what a colony there would open up.
+        box.label.pack_forget()
+        head = ttk.Frame(box, style="Card.TFrame")
+        head.pack(fill="x", pady=(0, 3))
+        box.label = ttk.Label(head, text="REFERENCE SYSTEM",  # type: ignore[attr-defined]
+                              style="Section.TLabel")
+        box.label.pack(side="left")
+        self.as_colonised_var = tk.BooleanVar(value=False)
+        self.as_colonised_check = ttk.Checkbutton(
+            head, text="Treat as colonised", variable=self.as_colonised_var,
+            style="Small.TCheckbutton", command=self._on_mode_change)
+        self.as_colonised_check.pack(side="right", padx=(12, 0))
         self.ref_var = tk.StringVar(value="Sol")
         self.target_var = tk.StringVar(value="")   # the system in targeted mode
         ref_entry = self.ref_entry = ttk.Entry(box, textvariable=self.ref_var, width=26)
@@ -408,6 +423,10 @@ class App(tk.Tk):
                      font=self.fonts.small).pack(side="left", padx=(0, 4))
             tk.Label(colours, text=text, foreground=theme.MUTED, background=theme.SURFACE,
                      font=self.fonts.small).pack(side="left", padx=(0, 16))
+        # Only while the results treat a system as colonised (the summary names it).
+        self._colonised_legend = tk.Label(colours, text="◇ Only treated as colonised",
+                                          foreground=theme.INFO, background=theme.SURFACE,
+                                          font=self.fonts.small)
         notes = ttk.Frame(legend, style="Card.TFrame")
         notes.pack(fill="x", pady=(2, 0))
         for text, font in (
@@ -554,8 +573,11 @@ class App(tk.Tk):
             box.label.configure(foreground=theme.BORDER if target else theme.FAINT)
             for w in widgets:
                 w.state(["disabled"] if target else ["!disabled"])
+        # A targeted search started from a row keeps that search's setting.
+        self.as_colonised_check.state(["disabled"] if target else ["!disabled"])
         self._on_purpose_change()
         reach = f"{spansh.CLAIM_RANGE_LY:.0f} LY"
+        colonised = self.as_colonised_var.get()
         if target:
             self.hint_var.set(
                 "Looks up one system by name, whatever state it's in. You get its score, "
@@ -563,6 +585,20 @@ class App(tk.Tk):
                 f"than {reach} from inhabited space, a bridge route is planned to it "
                 "using Max bridges.")
             self.ref_entry.focus_set()
+        elif mode == MODE_BRIDGE and colonised:
+            self.hint_var.set(
+                "Treats the reference system as if you had colonised it. Looks for empty "
+                f"systems too far out to claim from it (more than {reach}) that a chain of "
+                "cheap outposts from it can reach. Routes start at the reference, or at "
+                "inhabited space where that is closer. Systems it opens up are marked ◇: "
+                "nothing is claimable from it until it's yours and its port is built.")
+        elif colonised:
+            self.hint_var.set(
+                "Treats the reference system as if you had colonised it. Looks for empty "
+                f"systems within {reach} of it, or of inhabited space, that you could claim "
+                "once it's yours and its port is built. Systems it opens up are marked ◇. "
+                "The radius only matters up to the claim range of the reference and of "
+                "inhabited space.")
         elif mode == MODE_BRIDGE:
             self.hint_var.set(
                 f"Looks for empty systems that are too far out to claim directly (more "
@@ -656,7 +692,7 @@ class App(tk.Tk):
         self._start_worker(self._search_worker,
                            ref, radius, min_bodies, max_bodies, max_results,
                            self._picks(), mode, max_bridges, purpose,
-                           self.hide_unfit_var.get(),
+                           self.hide_unfit_var.get(), self.as_colonised_var.get(),
                            plan=self._search_plan(mode, max_results, purpose, max_bridges,
                                                   self._picks()))
 
@@ -681,7 +717,13 @@ class App(tk.Tk):
         self._update_summary()
         self._show_detail(None)
 
-    def _start_target_search(self, name: str) -> None:
+    def _anchor(self) -> dict | None:
+        """The system the shown results treat as colonised, if any. Read from
+        the search, never the tick box: unticking it doesn't change results
+        already shown, and a reopened save keeps its own."""
+        return (self.query or {}).get("anchor")
+
+    def _start_target_search(self, name: str, anchor: dict | None = None) -> None:
         if not name:
             messagebox.showerror("Invalid input", "Type the name of the system to look up.")
             return
@@ -694,9 +736,13 @@ class App(tk.Tk):
             return
         purpose = self._purpose_keys[self.purpose_var.get()]
         self._reset_results(MODE_TARGET, max_bridges, purpose)
+        if anchor and self.query is not None:
+            self.query["anchor"] = anchor
+            self._update_summary()
         plan = [("lookup", 1), ("names", 1), ("dumps", 1), ("recheck", 1),
                 ("routes", 1), ("bridgecheck", max_bridges)]
-        self._start_worker(self._target_worker, name, max_bridges, purpose, plan=plan)
+        self._start_worker(self._target_worker, name, max_bridges, purpose, anchor,
+                           plan=plan)
 
     def target_selected(self) -> None:
         """Targeted search on the selected row, keeping the current results
@@ -710,10 +756,11 @@ class App(tk.Tk):
             return
         back = self._snapshot() if self.result_mode != MODE_TARGET else self._back
         back_more = self._more if self.result_mode != MODE_TARGET else self._back_more
+        anchor = self._anchor()   # a row from a Treat as colonised search keeps it
         self.target_var.set(s.name)
         self.mode_var.set(MODE_TARGET)
         self._on_mode_change()
-        self._start_target_search(s.name)
+        self._start_target_search(s.name, anchor)
         self._back, self._back_more = back, back_more
         self._update_back_button()
 
@@ -749,6 +796,27 @@ class App(tk.Tk):
                 self._nb_cache[name] = found
         live = self._live
         return [spansh.overlay_live(h, live.get(h["id64"])) for h in found] if live else found
+
+    def _neighbours_toward(self, node: dict, anchor: dict) -> list[dict]:
+        """spansh.neighbours_toward with the same cache and live overlay as
+        _neighbours (only asked for where a neighbours page was full)."""
+        key = ("toward", node["name"], anchor["id64"])
+        with self._nb_lock:
+            found = self._nb_cache.get(key)
+        if found is None:
+            found = spansh.neighbours_toward(node, anchor)
+            with self._nb_lock:
+                self._nb_cache[key] = found
+        live = self._live
+        return [spansh.overlay_live(h, live.get(h["id64"])) for h in found] if live else found
+
+    def _plan(self, hit: dict, max_bridges: int,
+              anchor: dict | None) -> bridging.BridgePlan:
+        """bridging.plan_route with this search's helpers. Runs in a worker."""
+        return bridging.plan_route(hit, max_bridges, self._neighbours,
+                                   spansh.resolve_system_names, self.cancel_event,
+                                   avoid=self._flagged_ids(), anchor=anchor,
+                                   toward=self._neighbours_toward)
 
     def _set_more(self, more: dict | None) -> None:
         """Show Check more while candidates are waiting to be checked."""
@@ -834,7 +902,7 @@ class App(tk.Tk):
     def _search_worker(self, ref: str, radius: float, min_bodies: int,
                        max_bodies: int, max_results: int, picks: list[str],
                        mode: str, max_bridges: int,
-                       purpose: str, hide_unfit: bool) -> None:
+                       purpose: str, hide_unfit: bool, as_colonised: bool = False) -> None:
         q = self.msg_queue
         bridge = mode == MODE_BRIDGE
         use_purpose = purpose != purposes.NONE_KEY
@@ -846,10 +914,19 @@ class App(tk.Tk):
             # the wrong case, with a bare HTTP 400, so resolve it first.
             q.put(("phase", "lookup", 1))
             q.put(("status", f"Looking up {ref}"))
-            canonical = spansh.find_system(ref)["name"]
+            found = spansh.find_system(ref)
+            canonical = found["name"]
             if canonical != ref:
                 q.put(("reference", canonical))
                 ref = canonical
+            anchor, note = None, ""
+            if as_colonised and (found.get("population") or 0) > 0:
+                note = f"{ref} is already inhabited, so Treat as colonised changes nothing. "
+            elif as_colonised:
+                anchor = spansh.colonised_anchor(found)
+                q.put(("anchor", anchor))
+                noun = (f"bridge targets from {ref} (up to {max_bridges} bridges)" if bridge
+                        else f"systems you could claim once {ref} is colonised")
             q.put(("status", "Checking for special surface sites nearby"))
             hop = spansh.CLAIM_RANGE_LY
             spansh.load_surface_sites(ref, radius + (hop * (max_bridges + 1) if bridge else 0))
@@ -888,6 +965,7 @@ class App(tk.Tk):
                 populated_ly=(hop, hop * (max_bridges + 1)) if bridge else (0.0, hop),
                 names=names,
                 body_filters=features.system_filters(picks),
+                anchor=anchor,
             )
             if self.cancel_event.is_set():
                 q.put(("done", "Search cancelled."))
@@ -898,7 +976,22 @@ class App(tk.Tk):
                         if sys_picks and names else "")
                 extra = (f" {len(names)} systems {have} {wanted}, but none of them "
                          f"are {noun}{also}." if names else "")
-                q.put(("done", f"No systems matched.{extra} Widen the radius, lower min "
+                if anchor:
+                    # Around the reference only its claim (or bridge) reach
+                    # counts: say so once the radius covers it.
+                    reach = hop * (max_bridges + 1) if bridge else hop
+                    if radius < reach:
+                        q.put(("done", f"No systems matched.{extra} Nothing within "
+                                       f"{radius:g} LY of {ref} fits. Widen the radius (up "
+                                       f"to {reach:g} LY counts here), lower min bodies, "
+                                       f"untick a must-have{more}."))
+                    else:
+                        q.put(("done", f"No systems matched.{extra} Nothing within "
+                                       f"{reach:g} LY of {ref} fits. Lower min bodies or "
+                                       f"untick a must-have{more}; a wider radius won't find "
+                                       f"more around {ref}."))
+                    return
+                q.put(("done", f"{note}No systems matched.{extra} Widen the radius, lower min "
                                f"bodies, untick a must-have{more}."))
                 return
 
@@ -906,7 +999,9 @@ class App(tk.Tk):
             q.put(("status", "Looking up where each claim is bought"))
             pop_names = spansh.resolve_system_names(
                 [h["nearest_populated_id64"] for h in hits
-                 if h.get("nearest_populated_id64")])
+                 if h.get("nearest_populated_id64") and not h.get("as_colonised")])
+            if anchor:
+                pop_names[anchor["id64"]] = anchor["name"]
 
             # Preliminary ranking from search data decides who gets a full dump;
             # with a purpose, rank by the body types that purpose needs.
@@ -999,10 +1094,11 @@ class App(tk.Tk):
             summary += text
             if bridge and not self.cancel_event.is_set():
                 text, plans = self._plan_best_first(
-                    [x for x in rankable if x.id64 not in claimed], hit_by_id, max_bridges)
+                    [x for x in rankable if x.id64 not in claimed], hit_by_id, max_bridges,
+                    anchor)
                 summary += text
-                summary += self._check_bridges(plans, hit_by_id, max_bridges)
-            q.put(("done", f"Done: {summary}."))
+                summary += self._check_bridges(plans, hit_by_id, max_bridges, anchor=anchor)
+            q.put(("done", f"{note}Done: {summary}."))
         except bridging.RouteCancelled:
             q.put(("done", "Route planning cancelled; select a row to plan its route."))
         except spansh.SpanshError as exc:
@@ -1043,7 +1139,8 @@ class App(tk.Tk):
         return claimed, text
 
     def _plan_best_first(self, scored: list[scoring.SystemScore],
-                         hit_by_id: dict[int, dict], max_bridges: int
+                         hit_by_id: dict[int, dict], max_bridges: int,
+                         anchor: dict | None = None
                          ) -> tuple[str, dict[str, bridging.BridgePlan]]:
         """Plan routes for the highest-scoring targets until ROUTE_PLAN_TARGET
         of them have a route (targets with no route drop out of the top).
@@ -1058,10 +1155,7 @@ class App(tk.Tk):
             q.put(("status", f"Planning bridge routes, best first: {s.name}"))
             q.put(("progress", found, ROUTE_PLAN_TARGET))
             try:
-                plan = bridging.plan_route(
-                    hit_by_id[s.id64], max_bridges, self._neighbours,
-                    spansh.resolve_system_names, self.cancel_event,
-                    avoid=self._flagged_ids())
+                plan = self._plan(hit_by_id[s.id64], max_bridges, anchor)
             except spansh.SpanshError:
                 failed += 1  # left unplanned; selecting the row retries
                 continue
@@ -1076,7 +1170,7 @@ class App(tk.Tk):
 
     def _check_bridges(self, plans: dict[str, bridging.BridgePlan],
                        hit_by_id: dict[int, dict], max_bridges: int,
-                       force: bool = False) -> str:
+                       force: bool = False, anchor: dict | None = None) -> str:
         """Re-check every bridge in ``plans`` live and re-plan any route whose
         bridge has just been claimed. ``force`` re-fetches bridges checked
         earlier too. Runs in the worker thread."""
@@ -1101,9 +1195,7 @@ class App(tk.Tk):
                 continue
             q.put(("status", f"A bridge to {hit['name']} was just claimed; re-planning"))
             try:
-                plan = bridging.plan_route(hit, max_bridges, self._neighbours,
-                                           spansh.resolve_system_names, self.cancel_event,
-                                           avoid=self._flagged_ids())
+                plan = self._plan(hit, max_bridges, anchor)
             except spansh.SpanshError:
                 continue
             q.put(("route", iid, plan))
@@ -1117,13 +1209,12 @@ class App(tk.Tk):
         try:
             q.put(("phase", "routes", 1))
             q.put(("status", f"Planning a bridge route to {hit['name']}"))
-            plan = bridging.plan_route(hit, max_bridges or self.result_max_bridges,
-                                       self._neighbours, spansh.resolve_system_names,
-                                       self.cancel_event, avoid=self._flagged_ids())
+            anchor = self._anchor()
+            plan = self._plan(hit, max_bridges or self.result_max_bridges, anchor)
             q.put(("route", iid, plan))
             if plan.status == "ok":
                 self._check_bridges({iid: plan}, {hit["id64"]: hit},
-                                    max_bridges or self.result_max_bridges)
+                                    max_bridges or self.result_max_bridges, anchor=anchor)
             q.put(("idle", f"Route to {hit['name']}: {plan.message}"))
         except bridging.RouteCancelled:
             q.put(("route_cancelled", iid))
@@ -1142,7 +1233,8 @@ class App(tk.Tk):
             self._load_sites_for_query(max_bridges)
             claimed, _text = self._live_check(scores, hit_by_id)
             plans = {i: p for i, p in plans.items() if int(i) not in claimed}
-            replanned = self._check_bridges(plans, hit_by_id, max_bridges) if plans else ""
+            replanned = (self._check_bridges(plans, hit_by_id, max_bridges,
+                                             anchor=self._anchor()) if plans else "")
             found = (f"{len(claimed)} claimed since" if claimed
                      else "none claimed since")
             q.put(("idle", f"Reopened your {label}. Re-checked the top {len(scores)} "
@@ -1199,20 +1291,28 @@ class App(tk.Tk):
             score.score = score.base_score = fit.score if fit else 0.0
         return score
 
-    def _target_worker(self, name: str, max_bridges: int, purpose: str) -> None:
+    def _target_worker(self, name: str, max_bridges: int, purpose: str,
+                       anchor: dict | None = None) -> None:
         """Targeted search: one system, whatever its state. Scores it, checks
-        its claim status live and plans a bridge route if it's out of range."""
+        its claim status live and plans a bridge route if it's out of range.
+        ``anchor``: the system a list search treated as colonised."""
         q = self.msg_queue
         try:
             q.put(("phase", "lookup", 1))
             q.put(("status", f"Looking up {name}"))
             hit = spansh.find_system(name)
             name = hit["name"]
+            if anchor and hit["id64"] == anchor["id64"]:
+                anchor = None   # the system treated as colonised itself
+                q.put(("anchor", None))
+            hit = spansh.as_if_colonised(hit, anchor)
+            pretend = bool(hit.get("as_colonised"))
             spansh.load_surface_sites(name, spansh.CLAIM_RANGE_LY * (max_bridges + 1))
             q.put(("phase", "names", 1))
             q.put(("status", "Finding the nearest inhabited system"))
             pop_id = hit.get("nearest_populated_id64")
-            pop_name = (spansh.resolve_system_names([pop_id]).get(pop_id, "")
+            pop_name = (anchor["name"] if pretend else
+                        spansh.resolve_system_names([pop_id]).get(pop_id, "")
                         if pop_id else "")
             q.put(("phase", "dumps", 1))
             q.put(("status", f"Fetching full data for {name}"))
@@ -1232,15 +1332,18 @@ class App(tk.Tk):
             npd = hit.get("nearest_populated_distance") or 0.0
             if not claimed and bridging.min_bridges(npd) > 0:
                 q.put(("phase", "routes", 1))
-                q.put(("status", f"{name} is {npd:.1f} LY from inhabited space. "
+                where = (f"{anchor['name']} (treated as colonised)" if pretend
+                         else "inhabited space")
+                q.put(("status", f"{name} is {npd:.1f} LY from {where}. "
                                  "Planning a bridge route"))
-                plan = bridging.plan_route(hit, max_bridges, self._neighbours,
-                                           spansh.resolve_system_names, self.cancel_event,
-                                           avoid=self._flagged_ids())
+                plan = self._plan(hit, max_bridges, anchor)
                 q.put(("route", str(score.id64), plan))
                 status += self._check_bridges({str(score.id64): plan},
-                                              {hit["id64"]: hit}, max_bridges)
+                                              {hit["id64"]: hit}, max_bridges, anchor=anchor)
                 status += f"; {plan.message[0].lower() + plan.message[1:]}"
+            elif not claimed and pretend:
+                status += (f"; it's within {spansh.CLAIM_RANGE_LY:.0f} LY of {anchor['name']}, "
+                           f"so you could claim it directly once {anchor['name']} is colonised")
             elif not claimed:
                 status += f"; it's within {spansh.CLAIM_RANGE_LY:.0f} LY, so you can claim it directly"
             q.put(("done", status.rstrip(".") + "."))
@@ -1287,7 +1390,7 @@ class App(tk.Tk):
             if live_plans:
                 replanned = self._check_bridges(
                     live_plans, {h["id64"]: h for _i, h, _n in targets}, max_bridges,
-                    force=True)
+                    force=True, anchor=self._anchor())
             n = len(targets)
             found = f"{len(claimed)} claimed" if claimed else "none claimed"
             q.put(("idle", f"Refreshed {n} system{'s' if n != 1 else ''} live: "
@@ -1325,6 +1428,13 @@ class App(tk.Tk):
                     self.ref_var.set(msg[1])
                     if self.query:
                         self.query["reference"] = msg[1]
+                elif kind == "anchor":
+                    if self.query is not None:
+                        if msg[1]:
+                            self.query["anchor"] = msg[1]
+                        else:
+                            self.query.pop("anchor", None)
+                    self._update_summary()
                 elif kind == "select":
                     if self.tree.exists(msg[1]):
                         self.tree.selection_set(msg[1])
@@ -1438,10 +1548,14 @@ class App(tk.Tk):
             score = "?"
         else:
             score = ("" if s.detailed else "~") + f"{s.score:.1f}"
+        pretend = self._as_colonised(iid)
+        anchor = self._anchor() or {}
+        direct = (f"claimable once {anchor.get('name', 'it')} is colonised" if pretend
+                  else "directly claimable")
         if s.claimed:
             bridges, route = "—", f"not claimable: {s.claimed}"
         elif plan is None and bridging.min_bridges(s.nearest_populated) == 0:
-            bridges, route = "0", "directly claimable"
+            bridges, route = "0", direct
         elif plan is None:
             bridges = f"≥{bridging.min_bridges(s.nearest_populated)}"
             if iid in self.planning:
@@ -1450,12 +1564,14 @@ class App(tk.Tk):
                 route = "not planned yet" if full_route else "not planned (select row)"
         elif plan.status == "ok":
             bridges = str(plan.count) + (" ⚠" if plan.competing else "")
+            start = (f" from {plan.anchor_name}{COLONISED_MARK}" if plan.anchor_pretend
+                     else "")
             steps = (export.route_steps(plan, s.name) if full_route
-                     else f"first: {plan.first_claim}")
+                     else f"first: {plan.first_claim}{start}")
             route = (f"{'⚠ race · ' if plan.competing else ''}{steps}"
                      f" · avg bridge {plan.avg_bridge_score:.1f}/10")
         elif plan.status == "direct":
-            bridges, route = "0", "directly claimable"
+            bridges, route = "0", direct
         else:
             bridges, route = "✗", f"no route within {self.result_max_bridges} bridges"
         flagged_bridges = self._flagged_bridges(plan)
@@ -1479,7 +1595,9 @@ class App(tk.Tk):
             "bio": s.bio_signals if s.detailed else "?",
             "star": s.main_star or "?",
             "median_ls": f"{s.median_arrival_ls:,.0f}" if s.detailed else "?",
-            "claim": f"{s.nearest_populated_name or '?'} ({s.nearest_populated:.1f})",
+            "claim": (f"{s.nearest_populated_name or '?'}"
+                      f"{COLONISED_MARK if self._near_colonised(iid) else ''}"
+                      f" ({s.nearest_populated:.1f})"),
             "route": route,
         }
         return [values[c] for c in COLUMNS]
@@ -1536,11 +1654,20 @@ class App(tk.Tk):
             self._summary_label.pack_forget()
 
     def _update_summary(self) -> None:
+        anchor = self._anchor()
+        if anchor and self.results:
+            if not self._colonised_legend.winfo_manager():
+                self._colonised_legend.pack(side="left", padx=(0, 16))
+        else:
+            self._colonised_legend.pack_forget()
         n = len(self.results)
         if not n:
             self.summary_var.set("")
             return
         parts = [f"{n} {'targets' if self.result_mode == MODE_BRIDGE else 'systems'}"]
+        anchor = self._anchor()
+        if anchor:
+            parts.append(f"as if {anchor['name']} were colonised")
         if self.result_mode == MODE_BRIDGE:
             ok = sum(1 for p in self.plans.values() if p.status == "ok")
             parts.append(f"{ok} routes found")
@@ -1806,11 +1933,14 @@ class App(tk.Tk):
 
         target = self.result_mode == MODE_TARGET
         routes = self.result_mode != MODE_DIRECT
-        plan = self.plans.get(str(s.id64))
+        iid = str(s.id64)
+        plan = self.plans.get(iid)
 
         self._write(s.name, "title")
         self._copy_button(s.name)
-        where = (f"{s.nearest_populated:.1f} LY from inhabited space" if target
+        near = (f"{s.nearest_populated_name}{COLONISED_MARK}" if self._near_colonised(iid)
+                else "inhabited space")
+        where = (f"{s.nearest_populated:.1f} LY from {near}" if target
                  else f"{s.distance:.1f} LY from reference")
         self._write(f"  {where}  ·  {s.body_count} bodies  ·  "
                     f"{s.main_star or 'star unknown'}\n", "muted")
@@ -1879,10 +2009,25 @@ class App(tk.Tk):
         if s.claimed:
             self.route_view.message(f"Not claimable: {s.claimed}")
         elif routes and (plan is not None or bridging.min_bridges(s.nearest_populated) > 0):
-            self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'} "
+            mark = (f"{COLONISED_MARK} treated as colonised" if self._near_colonised(iid)
+                    else "")
+            self._write(f"Nearest populated: {s.nearest_populated_name or 'unknown'}{mark} "
                     f"({s.nearest_populated:.1f} LY; claim range "
                     f"{spansh.CLAIM_RANGE_LY:.0f} LY)\n", "muted")
             self._bridge_detail(s, plan)
+        elif self._near_colonised(iid):
+            home = s.nearest_populated_name or "the reference system"
+            self._write("Claim from: ", "muted")
+            self._write(home + COLONISED_MARK, "info")
+            self._copy_button(home, "system treated as colonised")
+            self._write(f"  {s.nearest_populated:.1f} LY away. It is only treated as "
+                        "colonised: once you've colonised it and its port is built, buy "
+                        "the claim at its System Colonisation Contact\n", "muted")
+            self.route_view.show([
+                RouteNode(home + COLONISED_MARK, "start", "once colonised"),
+                RouteNode(s.name, "target", "claim from there", hop_in=s.nearest_populated,
+                          edge_warn=on_edge(s.nearest_populated)),
+            ])
         else:
             self._write("Beacon pickup: ", "muted")
             self._write(f"{s.nearest_populated_name or 'unknown system'}", "info")
@@ -1977,7 +2122,10 @@ class App(tk.Tk):
             self._write(plan.message + "\n", "bad")
             return
 
-        nodes = [RouteNode(plan.anchor_name or "nearest populated", "start", "first claim here")]
+        pretend = plan.anchor_pretend
+        start = (plan.anchor_name or "nearest populated") + (COLONISED_MARK if pretend else "")
+        nodes = [RouteNode(start, "start",
+                           "once colonised" if pretend else "first claim here")]
         for n, b in enumerate(plan.bridges, 1):
             nodes.append(RouteNode(b.name, "bridge", f"bridge {n} · {b.score:.1f}/10",
                                    hop_in=b.hop_ly, score=b.score,
@@ -1998,10 +2146,13 @@ class App(tk.Tk):
 
         self._write("ROUTE\n", "section")
         self._write("Start  ", "faint")
-        self._write(plan.anchor_name or "nearest populated system", "info")
+        self._write((plan.anchor_name or "nearest populated system")
+                    + (COLONISED_MARK if pretend else ""), "info")
         if plan.anchor_name:
             self._copy_button(plan.anchor_name, "first-claim system")
-        self._write("  buy the first claim here\n", "muted")
+        self._write("  only treated as colonised: buy the first claim here once you've "
+                    "colonised it and its port is built\n" if pretend
+                    else "  buy the first claim here\n", "muted")
         for n, b in enumerate(plan.bridges, 1):
             self._write(f"{n}.  ", "faint")
             self._write(b.name, "bold")
@@ -2049,6 +2200,9 @@ class App(tk.Tk):
                 row_notes.append("you flagged it unavailable")
             if raven.has_activity(s.id64):
                 row_notes.append("Raven Colonial shows a nickname, architect or structures")
+            if self._as_colonised(iid):
+                row_notes.append(f"starts from {(self._anchor() or {}).get('name', '?')}, "
+                                 "only treated as colonised (◇)")
             if not s.detailed:
                 row_notes.append("search data only, no full record yet")
                 values["score"] = values["score"].removeprefix("~")
@@ -2108,13 +2262,17 @@ class App(tk.Tk):
             self._copy(s.name, "system")
 
     def _route_names(self, s: scoring.SystemScore) -> list[str]:
-        if self.result_mode == MODE_BRIDGE:
-            plan = self.plans.get(str(s.id64))
-            if not plan or plan.status != "ok":
-                return []
-            return ([plan.anchor_name] if plan.anchor_name else []) + [
+        iid = str(s.id64)
+        plan = self.plans.get(iid)
+        if plan is not None and plan.status == "ok":
+            start = plan.anchor_name + (COLONISED_MARK if plan.anchor_pretend else "")
+            return ([start] if plan.anchor_name else []) + [
                 b.name for b in plan.bridges] + [s.name]
-        return ([s.nearest_populated_name] if s.nearest_populated_name else []) + [s.name]
+        if self.result_mode == MODE_BRIDGE:
+            return []
+        start = s.nearest_populated_name + (COLONISED_MARK if self._near_colonised(iid)
+                                            else "")
+        return ([start] if s.nearest_populated_name else []) + [s.name]
 
     def _copy_route(self) -> None:
         s = self._selected()
@@ -2133,6 +2291,11 @@ class App(tk.Tk):
         if not s:
             return
         plan = self.plans.get(str(s.id64))
+        if self._as_colonised(str(s.id64)):
+            self._status("Spansh's bridge plotter starts from inhabited space, and "
+                         f"{(self._anchor() or {}).get('name', 'this start')} is only "
+                         "treated as colonised in this search.")
+            return
         source = (plan.anchor_name if plan and plan.anchor_name
                   else s.nearest_populated_name)
         if not source:
@@ -2204,7 +2367,12 @@ class App(tk.Tk):
             return
         s = self.results[iid]
         if bridging.min_bridges(s.nearest_populated) == 0:
-            self._status(f"{s.name} is within claim range already; no bridge needed.")
+            if self._near_colonised(iid):
+                home = (self._anchor() or {}).get("name", "the reference")
+                self._status(f"{s.name} is within claim range of {home}{COLONISED_MARK}: "
+                             f"no bridge needed once {home} is colonised.")
+            else:
+                self._status(f"{s.name} is within claim range already; no bridge needed.")
             return
         try:
             max_bridges = int(self.max_bridges_var.get())
@@ -2229,6 +2397,18 @@ class App(tk.Tk):
     def _name_marks(self, id64) -> str:
         return ((FLAG_MARK if self._is_flagged(id64) else "")
                 + (RAVEN_MARK if raven.has_activity(id64) else ""))
+
+    def _near_colonised(self, iid: str) -> bool:
+        """The row's nearest 'inhabited' system is only treated as colonised."""
+        return bool((self.hits.get(iid) or {}).get("as_colonised"))
+
+    def _as_colonised(self, iid: str) -> bool:
+        """The row's claim starts from the system treated as colonised: its
+        planned route does, or with no route its nearest system is that one."""
+        plan = self.plans.get(iid)
+        if plan is not None and plan.status == "ok":
+            return plan.anchor_pretend
+        return self._near_colonised(iid)
 
     def _redraw_rows(self) -> None:
         """Re-render every row, e.g. after flags or Raven nicknames change."""
@@ -2310,9 +2490,7 @@ class App(tk.Tk):
                 q.put(("status", f"Re-planning the route to {hit['name']} around "
                                  "your flagged system"))
                 q.put(("progress", n, len(iids)))
-                plan = bridging.plan_route(hit, max_bridges, self._neighbours,
-                                           spansh.resolve_system_names, self.cancel_event,
-                                           avoid=self._flagged_ids())
+                plan = self._plan(hit, max_bridges, self._anchor())
                 q.put(("route", iid, plan))
                 done += 1
             q.put(("idle", f"Re-planned {done} route{'s' if done != 1 else ''} "
@@ -2356,6 +2534,7 @@ class App(tk.Tk):
             "max_bridges": self.max_bridges_var.get(),
             "purpose": self._purpose_keys[self.purpose_var.get()],
             "hide_unfit": self.hide_unfit_var.get(),
+            "as_colonised": self.as_colonised_var.get(),
             "picks": self._picks(),
         }
 
@@ -2371,6 +2550,8 @@ class App(tk.Tk):
                 var.set(str(cfg[key]))
         if "hide_unfit" in cfg:
             self.hide_unfit_var.set(bool(cfg["hide_unfit"]))
+        # Always set: a save from before the option means it was off.
+        self.as_colonised_var.set(bool(cfg.get("as_colonised", False)))
         picks = cfg.get("picks")
         if picks is None:  # saved before must-haves: the two old toggles
             picks = [k for k, old in (("anomalous", "anomalous"), ("elw", "elw"))
@@ -2525,6 +2706,7 @@ class App(tk.Tk):
             s.name if s else None,
             "Bridge" if q.get("mode") == MODE_BRIDGE else "Direct",
             f"{q.get('reference')} {q.get('radius')} LY",
+            "as colonised" if q.get("anchor") else None,
             purpose.name if purpose else None]))
         name = simpledialog.askstring("Save", "Name this save:", initialvalue=default,
                                       parent=self)

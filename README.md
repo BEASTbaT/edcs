@@ -77,6 +77,18 @@ Any system in your results can be looked at this way too: select it and
 press **Targeted search**. **Back to results** returns you to the list you
 came from.
 
+### Treat as colonised
+Scouting somewhere far from inhabited space? Tick **Treat as colonised** next
+to the reference system and EDCS searches as if you had already colonised it.
+Direct claims lists what you could claim from there, and Bridge targets plans
+routes that start there. It's a way to see what a colony out there would open
+up before you commit to the long trip.
+
+Anything that starts from your pretend colony is marked ◇. Until you've
+colonised it for real and built its port, you can't claim anything from it.
+The setting is kept with the results, so saves, re-planned routes and targeted
+searches on a row all keep it, and exports list it with the search settings.
+
 ### Must-haves
 Know what you want in your system? Open **Must have** and tick it, for
 example an Earth-like world, a landable world with an atmosphere, metallic

@@ -19,6 +19,10 @@ systems that meet that bound and are claimable, ranked by how cheap they
 are to bridge through. A small beam with memoised dead ends handles
 gaps where the best-looking system leads nowhere.
 
+A reference system treated as colonised (spansh.as_if_colonised) counts as
+an inhabited system: routes may start there, it is never a bridge, and a
+claim in progress there (likely the player's own) is not competition.
+
 Known limits:
   * Spansh's nearest-populated distance also counts inhabited systems
     outside the bubble (Colonia etc.) that have no colonisation contact.
@@ -54,10 +58,7 @@ class _BudgetExceeded(Exception):
     pass
 
 
-def min_bridges(nearest_populated_ly: float) -> int:
-    """Fewest bridges a system this far from populated space could need
-    (straight-line bound; real stars rarely sit exactly on the line)."""
-    return max(0, math.ceil(nearest_populated_ly / HOP_LY - _EPS) - 1)
+min_bridges = spansh.min_bridges
 
 
 def apply_route(s: "scoring.SystemScore", plan: "BridgePlan | None") -> None:
@@ -105,6 +106,7 @@ class BridgePlan:
     anchor_id64: int | None = None
     anchor_name: str = ""
     anchor_distance: float = 0.0  # anchor -> first bridge (or target)
+    anchor_pretend: bool = False  # the anchor is only treated as colonised
     competing: list[str] = field(default_factory=list)
     queries: int = 0
     message: str = ""
@@ -202,26 +204,48 @@ def plan_route(
     resolve_names: Callable[[list[int]], dict[int, str]] | None = None,
     cancel_event: threading.Event | None = None,
     avoid: Collection[int] = (),
+    anchor: dict | None = None,
+    toward: Callable[[dict, dict], list[dict]] | None = None,
 ) -> BridgePlan:
     """Find a chain of at most ``max_bridges`` claimable bridge systems from
     populated space to ``target`` (a Spansh search hit with x/y/z and
     nearest_populated_distance). ``neighbours(name)`` returns hits within
     15 LY of a system (see spansh.neighbours). Systems whose id64 is in
-    ``avoid`` (flagged unavailable by the player) are never used as bridges."""
+    ``avoid`` (flagged unavailable by the player) are never used as bridges.
+
+    ``anchor`` (spansh.colonised_anchor) is a system treated as colonised:
+    distances to populated space count it (spansh.as_if_colonised). When a
+    neighbours page is full, ``toward(node, anchor)`` (spansh.neighbours_toward)
+    adds the neighbours nearest the anchor, which a full page may have cut."""
     avoid = frozenset(avoid)
     cache: dict[str, list[dict]] = {}
     dead_ends: set[tuple[int, int]] = set()
     queries = 0
 
-    def around(hit: dict) -> list[dict]:
+    def fetch(hit: dict) -> list[dict]:
         nonlocal queries
-        if cancel_event is not None and cancel_event.is_set():
-            raise RouteCancelled
-        if hit["name"] not in cache:
+        if queries >= MAX_QUERIES:
+            raise _BudgetExceeded
+        queries += 1
+        found = neighbours(hit["name"])
+        if anchor is None:
+            return found
+        # Past this, no bridge next to ``hit`` is within max_bridges of the anchor.
+        if (toward is not None and len(found) >= spansh.NEIGHBOUR_PAGE
+                and spansh._ly(hit, anchor) <= HOP_LY * (max_bridges + 1) + _EPS):
             if queries >= MAX_QUERIES:
                 raise _BudgetExceeded
             queries += 1
-            cache[hit["name"]] = neighbours(hit["name"])
+            seen = {h["id64"] for h in found}
+            found = found + [h for h in toward(hit, anchor) if h["id64"] not in seen]
+        return [spansh.as_if_colonised(h, anchor) for h in found
+                if h["id64"] != anchor["id64"]]
+
+    def around(hit: dict) -> list[dict]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RouteCancelled
+        if hit["name"] not in cache:
+            cache[hit["name"]] = fetch(hit)
         return cache[hit["name"]]
 
     def extend(node: dict, j: int, used: set[int]) -> list[dict] | None:
@@ -249,13 +273,17 @@ def plan_route(
         dead_ends.add((node["id64"], j))
         return None
 
+    target = spansh.as_if_colonised(target, anchor)
     npd = target.get("nearest_populated_distance") or 0.0
     lower = min_bridges(npd)
     plan = BridgePlan(status="none")
 
     if lower == 0:
         plan.status = "direct"
-        plan.message = "Within claim range already; no bridge needed."
+        plan.anchor_pretend = bool(target.get("as_colonised"))
+        plan.message = (f"Within claim range of {anchor['name']} once it is colonised; "
+                        "no bridge needed." if plan.anchor_pretend
+                        else "Within claim range already; no bridge needed.")
         return plan
 
     chain: list[dict] | None = None
@@ -288,7 +316,10 @@ def plan_route(
     first = chain[0]
     plan.anchor_id64 = first.get("nearest_populated_id64")
     plan.anchor_distance = first.get("nearest_populated_distance") or 0.0
-    if resolve_names and plan.anchor_id64:
+    plan.anchor_pretend = bool(first.get("as_colonised"))
+    if plan.anchor_pretend:
+        plan.anchor_name = anchor["name"]
+    elif resolve_names and plan.anchor_id64:
         plan.anchor_name = resolve_names([plan.anchor_id64]).get(plan.anchor_id64, "")
     plan.message = (f"{plan.count} bridge outpost{'s' if plan.count != 1 else ''}: "
                     f"{plan.count * OUTPOST_TONNES:,} t of cargo, one fleet-carrier "

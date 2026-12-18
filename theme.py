@@ -156,6 +156,10 @@ def apply(root: tk.Tk) -> Fonts:
                background=[("active", SURFACE)],
                indicatorbackground=[("selected", SURFACE_2), ("active", HOVER)])
 
+    # A small option sitting on a field's label line.
+    st.configure("Small.TCheckbutton", font=fonts.small, foreground=MUTED)
+    st.map("Small.TCheckbutton", foreground=[("disabled", FAINT), ("selected", ACCENT)])
+
     # Segmented mode switch built from the Toolbutton layout.
     st.layout("Segment.TRadiobutton", st.layout("Toolbutton"))
     st.configure("Segment.TRadiobutton", background=SURFACE_2, foreground=MUTED,

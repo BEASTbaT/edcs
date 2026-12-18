@@ -13,6 +13,7 @@ Main endpoints:
 from __future__ import annotations
 
 import concurrent.futures
+import math
 import threading
 import time
 
@@ -29,6 +30,10 @@ USER_AGENT = f"{version.APP_NAME}/{version.VERSION} (+https://github.com/{versio
 # Frontier's claim requirement: an unpopulated system within this many LY of
 # an inhabited system can be claimed at a System Colonisation Contact.
 CLAIM_RANGE_LY = 15.0
+
+# Systems per neighbour search (see neighbours). A full page means the
+# 15 LY sphere holds more, as it does toward the galactic core.
+NEIGHBOUR_PAGE = 100
 
 _session = requests.Session()
 _session.headers["User-Agent"] = USER_AGENT
@@ -374,6 +379,7 @@ def search_candidates(
     populated_ly: tuple[float, float] = (0.0, CLAIM_RANGE_LY),
     names: list[str] | None = None,
     body_filters: list[dict] | None = None,
+    anchor: dict | None = None,
 ) -> list[dict]:
     """Return raw search hits for claimable systems near ``reference_system``.
 
@@ -390,13 +396,30 @@ def search_candidates(
     those systems are considered. Each of ``body_filters`` (see
     features.system_filters) must match a body of the system.
     Sorted by body count descending so the richest systems come first.
+
+    With ``anchor`` (see colonised_anchor: the reference system, treated as
+    colonised) each hit's nearest-populated distance is the nearer of the
+    real one and the distance to the anchor (as_if_colonised), and
+    ``populated_ly`` bounds that. The anchor itself is never a hit.
     """
+    if anchor is not None:
+        return _search_as_colonised(reference_system, max_distance_ly, min_bodies,
+                                    max_bodies, max_results, cancel_event, progress,
+                                    populated_ly, names, body_filters, anchor)
+    keep = lambda h: _keep(h, populated_ly)  # noqa: E731
     if names is not None:
         return _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
                              max_results, cancel_event, progress, populated_ly, names,
                              body_filters)
     payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
                                  max_bodies, populated_ly, body_filters)
+    return _search_paged(payload, max_results, cancel_event, progress, keep)
+
+
+def _search_paged(payload: dict, max_results: int, cancel_event, progress, keep,
+                  transform=lambda h: h) -> list[dict]:
+    """Page through a systems search (sorted by body count on the server),
+    keeping up to ``max_results`` hits that pass ``keep`` once transformed."""
     results: list[dict] = []
     scanned = 0
     max_scan = max(max_results * 20, 2000)  # pagination safety cap
@@ -405,7 +428,7 @@ def search_candidates(
             break
         page_hits, count = _search_page(payload)
         scanned += len(page_hits)
-        results += [h for h in page_hits if _keep(h, populated_ly)]
+        results += [h for h in map(transform, page_hits) if keep(h)]
         if progress:
             progress(min(len(results), max_results), min(count, max_results))
         if not page_hits or scanned >= count:
@@ -435,19 +458,25 @@ def _search_page(payload: dict) -> tuple[list[dict], int]:
 
 def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
                   max_results, cancel_event, progress, populated_ly,
-                  names: list[str], body_filters: list[dict] | None = None) -> list[dict]:
-    """search_candidates restricted to ``names``, a chunk at a time."""
+                  names: list[str], body_filters: list[dict] | None = None,
+                  payload: dict | None = None, keep=None,
+                  transform=lambda h: h) -> list[dict]:
+    """search_candidates restricted to ``names``, a chunk at a time.
+    ``payload`` replaces the usual search (its name filter is set here)."""
     names = sorted(set(names))
+    if keep is None:
+        keep = lambda h: _keep(h, populated_ly)  # noqa: E731
+    base = payload or _claimable_payload(reference_system, max_distance_ly, min_bodies,
+                                         max_bodies, populated_ly, body_filters)
     results: list[dict] = []
     for i in range(0, len(names), NAME_CHUNK):
         if cancel_event is not None and cancel_event.is_set():
             break
-        payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
-                                     max_bodies, populated_ly, body_filters)
+        payload = {**base, "filters": dict(base["filters"]), "page": 0}
         payload["filters"]["name"] = {"value": names[i:i + NAME_CHUNK]}
         while True:
             page_hits, count = _search_page(payload)
-            results += [h for h in page_hits if _keep(h, populated_ly)]
+            results += [h for h in map(transform, page_hits) if keep(h)]
             if not page_hits or (payload["page"] + 1) * payload["size"] >= count:
                 break
             payload["page"] += 1
@@ -458,8 +487,11 @@ def _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
 
 
 def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies: int,
-                       max_bodies: int, populated_ly: tuple[float, float],
-                       body_filters: list[dict] | None = None) -> dict:
+                       max_bodies: int, populated_ly: tuple[float, float] | None,
+                       body_filters: list[dict] | None = None,
+                       min_distance_ly: float = 0.0) -> dict:
+    """The claimable-systems search. ``populated_ly`` None leaves out the
+    nearest-populated bound; ``min_distance_ly`` makes the area a shell."""
     payload = {
         "filters": {
             # NB: no is_colonised/is_being_colonised here — see
@@ -468,18 +500,20 @@ def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies
             "needs_permit": {"value": False},
             "nearest_populated_distance": {
                 "comparison": "<=>",
-                "value": [populated_ly[0], populated_ly[1]],
+                "value": list(populated_ly or (0, 0)),
             },
             # Spansh only honours the "<=>" (range) comparison here.
             "body_count": {"comparison": "<=>",
                            "value": [max(min_bodies, 1), max(max_bodies, min_bodies, 1)]},
-            "distance": {"min": "0", "max": str(max_distance_ly)},
+            "distance": {"min": str(min_distance_ly), "max": str(max_distance_ly)},
         },
         "sort": [{"body_count": {"direction": "desc"}}],
         "size": 100,
         "page": 0,
         "reference_system": reference_system,
     }
+    if populated_ly is None:
+        del payload["filters"]["nearest_populated_distance"]
     if body_filters:
         # Each entry must match one body; Spansh ANDs the entries (checked
         # 2026-12-13: Earth-like 22 systems, water world 368, both 11).
@@ -487,7 +521,131 @@ def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies
     return payload
 
 
-def neighbours(system: str, radius_ly: float = CLAIM_RANGE_LY, size: int = 100) -> list[dict]:
+# ------------------------------------------------------ treat as colonised --
+# A player can treat the reference system as if it were colonised, to see
+# what a colony there would open up (say a system 30 bridges out). For that
+# search the reference counts as an inhabited system: every system's
+# nearest-populated distance becomes the nearer of the real one and the
+# distance to the reference.
+
+def colonised_anchor(hit: dict) -> dict:
+    """What a search treating ``hit`` (a find_system result) as colonised
+    keeps of it: enough to measure distances and to name it."""
+    return {k: hit.get(k) for k in ("name", "id64", "x", "y", "z",
+                                    "nearest_populated_distance")}
+
+
+def _ly(a: dict, b: dict) -> float:
+    return math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"]))
+
+
+def min_bridges(nearest_populated_ly: float) -> int:
+    """Fewest bridges a system this far from populated space could need
+    (straight-line bound; real stars rarely sit exactly on the line)."""
+    return max(0, math.ceil(nearest_populated_ly / CLAIM_RANGE_LY - 1e-6) - 1)
+
+
+def as_if_colonised(hit: dict, anchor: dict | None) -> dict:
+    """``hit`` with the anchor counted as an inhabited system. When that
+    takes fewer bridges to reach than real inhabited space does, the copy
+    names the anchor as its nearest inhabited system and carries
+    ``as_colonised``. Only then: a system real inhabited space reaches just
+    as well stays claimable (or bridgeable) from there, today. Never
+    changes ``hit``: neighbour searches are cached and shared."""
+    if anchor is None or "x" not in hit:
+        return hit
+    to_anchor = _ly(hit, anchor)
+    real = hit.get("nearest_populated_distance")
+    if real is not None and min_bridges(real) <= min_bridges(to_anchor):
+        return hit
+    return {**hit, "nearest_populated_distance": to_anchor,
+            "nearest_populated_id64": anchor["id64"], "as_colonised": True}
+
+
+def _search_as_colonised(reference_system, max_distance_ly, min_bodies, max_bodies,
+                         max_results, cancel_event, progress, populated_ly, names,
+                         body_filters, anchor) -> list[dict]:
+    """search_candidates around a reference treated as colonised. Up to two
+    searches: the shell around the anchor that populated_ly allows, and,
+    when real inhabited space is close enough to matter, the usual search.
+    Each hit is judged on its nearest-populated distance with the anchor
+    counted (as_if_colonised). The systems the anchor opens up come first,
+    so near the bubble the ones claimable today don't crowd them out."""
+    lo, hi = populated_ly
+
+    def keep(h: dict) -> bool:
+        if h["id64"] == anchor["id64"] or not is_truly_unclaimed(h):
+            return False
+        near = h.get("nearest_populated_distance") or 0.0
+        return near <= hi + 1e-6 and (lo <= 0 or near > lo)
+
+    def transform(h: dict) -> dict:
+        return as_if_colonised(h, anchor)
+
+    payloads = []
+    reach = min(max_distance_ly, hi)
+    if reach > lo:
+        payloads.append(_claimable_payload(reference_system, reach, min_bodies, max_bodies,
+                                           None, body_filters, min_distance_ly=lo))
+    real = anchor.get("nearest_populated_distance")
+    # Every system in the area is at least this far from real inhabited space.
+    if real is None or real - max_distance_ly <= hi:
+        payloads.append(_claimable_payload(reference_system, max_distance_ly, min_bodies,
+                                           max_bodies, populated_ly, body_filters))
+    found: dict[int, dict] = {}
+    for payload in payloads:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        if names is not None:
+            hits = _search_named(reference_system, max_distance_ly, min_bodies, max_bodies,
+                                 max_results, cancel_event, progress, populated_ly, names,
+                                 body_filters, payload=payload, keep=keep,
+                                 transform=transform)
+        else:
+            hits = _search_paged(payload, max_results, cancel_event, progress, keep,
+                                 transform)
+        for h in hits:
+            found.setdefault(h["id64"], h)
+    hits = sorted(found.values(), key=lambda h: (not h.get("as_colonised"),
+                                                 -(h.get("body_count") or 0)))
+    return hits[:max_results]
+
+
+def neighbours_toward(node: dict, anchor: dict, radius_ly: float = CLAIM_RANGE_LY,
+                      size: int = NEIGHBOUR_PAGE, pages: int = 3) -> list[dict]:
+    """Systems within ``radius_ly`` of ``node`` (a hit with x/y/z), closest
+    to ``anchor`` first, with ``distance`` measured from ``node`` as in
+    neighbours. For a reference treated as colonised where the 15 LY sphere
+    holds more than one neighbours page: that page is sorted toward real
+    inhabited space, which says nothing about the way to the anchor.
+    Searches around the anchor within a box around ``node``, then keeps the
+    sphere; the box's corners may fill a page, hence up to ``pages``."""
+    box = {axis: {"comparison": "<=>",
+                  "value": [node[axis] - radius_ly, node[axis] + radius_ly]}
+           for axis in ("x", "y", "z")}
+    reach = _ly(node, anchor)   # a bridge further from the anchor than this is no help
+    payload = {
+        "filters": {"distance": {"min": "0", "max": str(reach)}, **box},
+        "sort": [{"distance": {"direction": "asc"}}],
+        "size": size,
+        "page": 0,
+        "reference_system": anchor["name"],
+    }
+    out: list[dict] = []
+    for page in range(pages):
+        payload["page"] = page
+        hits, count = _search_page(payload)
+        for h in hits:
+            d = _ly(node, h)
+            if d <= radius_ly + 1e-6:
+                out.append({**h, "distance": d})
+        if len(out) >= size or not hits or (page + 1) * size >= count:
+            break
+    return out
+
+
+def neighbours(system: str, radius_ly: float = CLAIM_RANGE_LY,
+               size: int = NEIGHBOUR_PAGE) -> list[dict]:
     """Systems within ``radius_ly`` of ``system`` (the system itself
     included), closest-to-populated-space first. No population filter, so
     the caller also sees colonies and claims in progress nearby. Sorting by

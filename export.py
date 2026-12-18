@@ -47,7 +47,8 @@ def as_text(headings: list[str], rows: list[list[str]], notes: list[list[str]],
 def route_steps(plan: bridging.BridgePlan, target: str) -> str:
     """Every step of a planned bridge route, for copying and exporting:
     start → each bridge (jump to it, bridge score) → target (last jump)."""
-    parts = [plan.anchor_name] if plan.anchor_name else []
+    start = plan.anchor_name + (" ◇" if plan.anchor_pretend else "")
+    parts = [start] if plan.anchor_name else []
     parts += [f"{b.name} ({b.hop_ly:.1f} LY, bridge {b.score:.1f}/10)"
               for b in plan.bridges]
     parts.append(f"{target} ({plan.final_hop_ly:.1f} LY)")
@@ -82,10 +83,14 @@ def settings_rows(query: dict, summary: str = "", searched: str = "",
     rows = [("Exported by", f"EDCS {app_version}".strip()),
             ("Exported", exported), ("Searched", searched),
             ("Search", MODES.get(mode, mode))]
+    anchor = (query.get("anchor") or {}).get("name", "")
     if mode == "target":
         rows.append(("System", query.get("target", "")))
+        if anchor:
+            rows.append(("Treated as colonised", f"{anchor} (marked ◇)"))
     else:
         rows += [("Reference system", query.get("reference", "")),
+                 ("Treated as colonised", "Yes (marked ◇)" if anchor else "No"),
                  ("Radius LY", query.get("radius", "")),
                  ("Bodies", f"{query.get('min_bodies', '')} – {query.get('max_bodies', '')}"),
                  ("Candidates", query.get("candidates", ""))]
