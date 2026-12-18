@@ -143,6 +143,9 @@ class App(tk.Tk):
         self.flags = state.load_flags()       # systems the player marked unavailable
         self.watch = state.load_watch()       # systems the player keeps an eye on
         self._map_win: mapview.MapWindow | None = None
+        # Routes Plan bridge took away to re-plan, so the new one can carry
+        # over the flagged systems the old one went around.
+        self._replaced: dict[str, bridging.BridgePlan] = {}
         self._map_pending = False
         self._positions_for: object = None    # results whose missing positions were fetched
         self._watch_win: watchview.WatchWindow | None = None
@@ -730,6 +733,7 @@ class App(tk.Tk):
         self.results.clear()
         self.hits.clear()
         self.plans.clear()
+        self._replaced.clear()
         self.planning.clear()
         self._nb_cache.clear()
         self._live.clear()
@@ -1506,6 +1510,7 @@ class App(tk.Tk):
                     self._set_more(msg[1])
                 elif kind == "route_cancelled":
                     self.planning.discard(msg[1])
+                    self._replaced.pop(msg[1], None)
                     self._refresh_detail_if_selected(msg[1])
                 elif kind == "done":
                     self._status(msg[1])
@@ -1671,7 +1676,8 @@ class App(tk.Tk):
         self.planning.discard(iid)
         if not self.tree.exists(iid):
             return  # results were replaced by a newer search
-        plan.avoided = bridging.carry_avoided(self.plans.get(iid), plan, self._is_flagged)
+        old = self.plans.get(iid) or self._replaced.pop(iid, None)
+        plan.avoided = bridging.carry_avoided(old, plan)
         self.plans[iid] = plan
         self._schedule_save()
         self._watch_route(iid, plan)
@@ -2184,7 +2190,7 @@ class App(tk.Tk):
         if plan.status != "ok":
             self.route_view.message(plan.message)
             self._write(plan.message + "\n", "bad")
-            self._avoided_detail(plan)
+            self._avoided_detail(iid, plan)
             return
 
         pretend = plan.anchor_pretend
@@ -2234,22 +2240,33 @@ class App(tk.Tk):
         self._write(s.name, "bold")
         self._copy_button(s.name, "target system")
         self._write(f"  {plan.final_hop_ly:.1f} LY hop\n", "muted")
-        self._avoided_detail(plan)
+        self._avoided_detail(iid, plan)
         self._build_plan(plan)
 
-    def _avoided_detail(self, plan: bridging.BridgePlan) -> None:
+    def _avoided_detail(self, iid: str, plan: bridging.BridgePlan) -> None:
         """Systems the player flagged that this route goes around, with an
-        Unflag button: unflagging re-plans the route so it may use them."""
-        avoided = [a for a in plan.avoided if self._is_flagged(a["id64"])]
-        if not avoided:
+        Unflag button: unflagging re-plans the route so it may use them. One
+        unflagged since (while busy, or elsewhere) gets a Re-plan button."""
+        if not plan.avoided:
             return
         self._write("AVOIDED\n", "section")
-        for a in avoided:
-            self._write("⚑ ", "bad")
+        for a in plan.avoided:
+            flagged = self._is_flagged(a["id64"])
+            self._write("⚑ " if flagged else "   ", "bad")
             self._write(a["name"], "bold")
-            self._copy_button(a["name"], "flagged system")
-            self._flag_button(a["id64"], a["name"])
-            self._write("  flagged by you, so this route goes around it\n", "muted")
+            self._copy_button(a["name"], "flagged system" if flagged else "system")
+            if flagged:
+                self._flag_button(a["id64"], a["name"])
+                self._write("  flagged by you, so this route goes around it\n", "muted")
+            else:
+                btn = ttk.Button(self.detail_text, text="Re-plan", style="Copy.TButton",
+                                 width=7, cursor="hand2",
+                                 command=lambda name=a["name"]: self._replan_routes(
+                                     [iid], f"now that {name} is unflagged"))
+                self.detail_text.window_create("end", window=btn, align="center")
+                self._copy_buttons.append(btn)
+                self._write("  no longer flagged, but this route still goes around it\n",
+                            "warn")
 
     def _build_plan(self, plan: bridging.BridgePlan) -> None:
         """What the chain takes to build, and the rules that catch people out."""
@@ -2482,7 +2499,9 @@ class App(tk.Tk):
         self.result_max_bridges = max(self.result_max_bridges, max_bridges)
         if iid in self.watch["systems"]:
             self._watch_keep.add(iid)   # you asked for this route: keep it
-        self.plans.pop(iid, None)
+        old = self.plans.pop(iid, None)
+        if old is not None:
+            self._replaced[iid] = old
         bridging.apply_route(s, None)   # back to "at least N" until re-planned
         self.planning.add(iid)
         self.tree.item(iid, values=self._row_values(s))
@@ -2981,16 +3000,22 @@ class App(tk.Tk):
         unflagged, so they may use it again."""
         iids = [iid for iid, p in self.plans.items()
                 if iid in self.hits and any(a["id64"] in ids for a in p.avoided)]
+        if iids:
+            self._replan_routes(iids, f"now that {what} is unflagged")
+
+    def _replan_routes(self, iids: list[str], why: str) -> None:
+        iids = [i for i in iids if i in self.hits and i not in self.planning]
         if not iids:
             return
         if self._busy():
-            self._status(f"Removed the flag from {what}. {len(iids)} route(s) went around "
-                         "it; press Plan bridge on them once the search finishes.")
+            self._status(f"{len(iids)} route(s) can be planned again {why}: wait for the "
+                         "current search, then press Re-plan under Avoided.")
+            self._refresh_detail_if_selected(iids[0])
             return
         for iid in iids:
             self.planning.add(iid)
-        self._start_worker(self._replan_worker, iids, self.result_max_bridges,
-                           f"now that {what} is unflagged", plan=[("routes", len(iids))])
+        self._start_worker(self._replan_worker, iids, self.result_max_bridges, why,
+                           plan=[("routes", len(iids))])
 
     def _replan_worker(self, iids: list[str], max_bridges: int,
                        why: str = "around your flagged system") -> None:
@@ -3154,6 +3179,7 @@ class App(tk.Tk):
         self._nb_cache.clear()
         self._set_more(None)
         self.plans = plans
+        self._replaced.clear()
         self._live.clear()
         self.result_mode = results.get("mode", MODE_DIRECT)
         self.result_max_bridges = int(results.get("max_bridges", 0))

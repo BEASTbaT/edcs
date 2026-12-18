@@ -226,40 +226,47 @@ class CarryAvoidedTest(unittest.TestCase):
     """A re-planned route remembers the flagged systems it goes around, so
     the player can unflag them from the route again."""
 
-    def plan(self, *bridges, avoided=()):
+    def plan(self, *bridges, avoided=(), skipped=(), status="ok"):
         return bridging.BridgePlan(
-            status="ok", avoided=[dict(a) for a in avoided],
+            status=status, avoided=[dict(a) for a in avoided], planned_around=list(skipped),
             bridges=[bridging.BridgeStep(name=n, id64=i, nearest_populated=10.0)
                      for n, i in bridges])
 
     def test_flagged_bridge_is_remembered(self):
         old = self.plan(("A", 1), ("B", 2))
-        new = self.plan(("A", 1), ("C", 3))
-        got = bridging.carry_avoided(old, new, lambda i: i == 2)
-        self.assertEqual(got, [{"name": "B", "id64": 2}])
+        new = self.plan(("A", 1), ("C", 3), skipped=[2])
+        self.assertEqual(bridging.carry_avoided(old, new), [{"name": "B", "id64": 2}])
 
     def test_survives_a_second_replan(self):
-        old = self.plan(("A", 1), ("C", 3), avoided=[{"name": "B", "id64": 2}])
-        new = self.plan(("D", 4), ("E", 5))
-        got = bridging.carry_avoided(old, new, lambda i: i in (2, 3))
+        old = self.plan(("A", 1), ("C", 3), avoided=[{"name": "B", "id64": 2}], skipped=[2])
+        new = self.plan(("D", 4), ("E", 5), skipped=[2, 3])
+        got = bridging.carry_avoided(old, new)
         self.assertEqual(sorted(a["id64"] for a in got), [2, 3])
 
-    def test_unflagged_or_back_in_the_route_is_dropped(self):
+    def test_not_skipped_or_back_in_the_route_is_dropped(self):
         old = self.plan(("A", 1), avoided=[{"name": "B", "id64": 2},
                                            {"name": "C", "id64": 3}])
-        new = self.plan(("C", 3))
-        got = bridging.carry_avoided(old, new, lambda i: i == 3)   # B unflagged
-        self.assertEqual(got, [])
+        new = self.plan(("C", 3), skipped=[3])          # B was unflagged first
+        self.assertEqual(bridging.carry_avoided(old, new), [])
+
+    def test_unflagged_during_the_replan_still_shows(self):
+        # The planner skipped B; whether B is flagged now doesn't matter.
+        old = self.plan(("A", 1), ("B", 2))
+        new = self.plan(("A", 1), ("C", 3), skipped=[2])
+        self.assertEqual(bridging.carry_avoided(old, new), [{"name": "B", "id64": 2}])
 
     def test_kept_when_no_route_is_left(self):
         old = self.plan(("A", 1))
-        new = bridging.BridgePlan(status="none", message="no route")
-        got = bridging.carry_avoided(old, new, lambda i: i == 1)
-        self.assertEqual(got, [{"name": "A", "id64": 1}])
+        new = self.plan(status="none", skipped=[1])
+        self.assertEqual(bridging.carry_avoided(old, new), [{"name": "A", "id64": 1}])
 
     def test_first_plan_avoids_nothing(self):
-        self.assertEqual(bridging.carry_avoided(None, self.plan(("A", 1)), lambda i: True),
-                         [])
+        self.assertEqual(bridging.carry_avoided(None, self.plan(("A", 1), skipped=[9])), [])
+
+    def test_planner_records_what_it_skipped(self):
+        g = FakeGalaxy([dict(POP), system("B1", 2, 14), system("T", 3, 27)])
+        plan = bridging.plan_route(g.get("T"), 3, g.neighbours, g.names, avoid={77, 5})
+        self.assertEqual(plan.planned_around, [5, 77])
 
 
 if __name__ == "__main__":

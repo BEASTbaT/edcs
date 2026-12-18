@@ -81,19 +81,20 @@ def apply_route(s: "scoring.SystemScore", plan: "BridgePlan | None") -> None:
         s.score = None
 
 
-def carry_avoided(old: "BridgePlan | None", new: "BridgePlan",
-                  is_flagged: Callable[[int], bool]) -> list[dict]:
+def carry_avoided(old: "BridgePlan | None", new: "BridgePlan") -> list[dict]:
     """The flagged systems ``new`` (a re-plan of ``old``) goes around: what
-    ``old`` already avoided plus its own bridges the player has since
-    flagged, while they're still flagged and not back in the route."""
+    ``old`` already avoided plus its own bridges, where the planner was told
+    to skip them for ``new``. Judged by what the planner skipped, not by the
+    flags now, so a flag removed while the re-plan ran still shows."""
+    skipped = set(new.planned_around)
     keep: dict[int, dict] = {}
     if old is not None:
         for a in old.avoided:
-            if is_flagged(a["id64"]):
+            if a["id64"] in skipped:
                 keep[a["id64"]] = {"name": a["name"], "id64": a["id64"]}
         if old.status == "ok":
             for b in old.bridges:
-                if is_flagged(b.id64):
+                if b.id64 in skipped:
                     keep[b.id64] = {"name": b.name, "id64": b.id64}
     in_route = {b.id64 for b in new.bridges}
     return [a for k, a in keep.items() if k not in in_route]
@@ -137,6 +138,7 @@ class BridgePlan:
     # Systems the player flagged that this route was re-planned around, as
     # dicts of name and id64, so they can be unflagged again from the route.
     avoided: list[dict] = field(default_factory=list)
+    planned_around: list[int] = field(default_factory=list)   # flags the planner skipped
     queries: int = 0
     message: str = ""
 
@@ -327,7 +329,7 @@ def plan_route(
     target = spansh.as_if_colonised(target, anchor)
     npd = target.get("nearest_populated_distance") or 0.0
     lower = min_bridges(npd)
-    plan = BridgePlan(status="none")
+    plan = BridgePlan(status="none", planned_around=sorted(int(i) for i in avoid))
 
     if lower == 0:
         plan.status = "direct"
