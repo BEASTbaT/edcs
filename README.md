@@ -262,7 +262,9 @@ claims straight away, since they may be days old.
 ### Share your results
 **Copy rows** puts the selected systems on the clipboard, one per paragraph
 with every column that has a value, ready to paste into Discord or a
-squadron chat. Ctrl+A selects them all. **Export CSV** saves the whole
+squadron chat. Ctrl+A selects them all, and Ctrl+C does the same as Copy rows
+when several are selected (with one selected, it copies just the name, for
+the galaxy map). **Export CSV** saves the whole
 table to a file you can open in Excel or Google Sheets, with the search
 settings that produced it listed above the table. Both use the
 columns you can see, in the order you've sorted them, give every step of a

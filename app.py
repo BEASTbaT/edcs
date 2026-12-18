@@ -375,8 +375,6 @@ class App(tk.Tk):
         # Actions on the selected row(s).
         acts = ttk.Frame(top, style="Card.TFrame")
         acts.pack(side="left", padx=(16, 0))
-        self.back_btn = ttk.Button(acts, text="◀ Back to results", style="Small.TButton",
-                                   command=self._go_back)
         ttk.Label(acts, text="SELECTED", style="Section.TLabel").pack(side="left", padx=(0, 6))
         for text, cmd in (("Copy rows", self._copy_rows),
                           ("Targeted search", self.target_selected),
@@ -389,17 +387,25 @@ class App(tk.Tk):
         self._acts = acts
         # The summary gets a line of its own under the buttons: next to them
         # it was cut off once the row actions filled the bar. It wraps rather
-        # than cuts, and is only shown when there's something to say.
+        # than cuts, and is only shown when there's something to say. The
+        # buttons that come and go with the results sit on that line too, so
+        # the bar above keeps a fixed width: Back to results on the left,
+        # Check more on the right.
         self._results_top = top
+        row = self._summary_row = ttk.Frame(results, style="Card.TFrame")
         self.summary_var = tk.StringVar(value="")
-        self._summary_label = ttk.Label(results, textvariable=self.summary_var,
+        self._summary_label = ttk.Label(row, textvariable=self.summary_var,
                                         style="CardMuted.TLabel", anchor="e", justify="right")
+        self._summary_label.pack(side="left", fill="x", expand=True)
         self._summary_label.bind(
             "<Configure>", lambda e: self._summary_label.configure(wraplength=max(e.width, 200)))
         self.summary_var.trace_add("write", lambda *_a: self._place_summary())
+        self.back_btn = ttk.Button(row, text="◀ Back to results", style="Small.TButton",
+                                   command=self._go_back, width=0)
         # Shown when a must-have needs checking in full data and some
         # candidates didn't get it: fetches the next batch on request only.
-        self.more_btn = ttk.Button(top, style="Small.TButton", command=self.check_more)
+        self.more_btn = ttk.Button(row, style="Small.TButton", command=self.check_more,
+                                   width=0)
         # This bar is the busiest in the window: let its buttons take the
         # width of their labels rather than the theme's minimum, so it still
         # fits at the smallest window size.
@@ -469,7 +475,7 @@ class App(tk.Tk):
 
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
-        self.tree.bind("<Control-c>", lambda _e: self._copy_name())
+        self.tree.bind("<Control-c>", lambda _e: self._copy_selection())
         self.tree.bind("<Control-a>", self._select_all_rows)
         self.tree.bind("<F5>", lambda _e: self.refresh_selected())
         # Hovering a Notable cell lists every sight with its bodies; hovering
@@ -834,9 +840,11 @@ class App(tk.Tk):
                 text = (f"Check {n} unlikely" if not n_likely
                         else f"{text} ({n_likely} likely)")
             self.more_btn.configure(text=text)
-            self.more_btn.pack(side="right", padx=(0, 8))
+            if not self.more_btn.winfo_manager():
+                self.more_btn.pack(side="right", padx=(12, 0), before=self._summary_label)
         else:
             self.more_btn.pack_forget()
+        self._place_summary()
 
     def check_more(self) -> None:
         """Fetch full data for the next batch of candidates a must-have
@@ -1647,11 +1655,15 @@ class App(tk.Tk):
             self._show_detail(self.results.get(iid))
 
     def _place_summary(self) -> None:
-        if self.summary_var.get():
-            if not self._summary_label.winfo_manager():
-                self._summary_label.pack(fill="x", pady=(0, 6), after=self._results_top)
+        """Show the summary line while it has text or a button to offer."""
+        if not hasattr(self, "_summary_row"):
+            return
+        if (self.summary_var.get() or self.more_btn.winfo_manager()
+                or self.back_btn.winfo_manager()):
+            if not self._summary_row.winfo_manager():
+                self._summary_row.pack(fill="x", pady=(0, 6), after=self._results_top)
         else:
-            self._summary_label.pack_forget()
+            self._summary_row.pack_forget()
 
     def _update_summary(self) -> None:
         anchor = self._anchor()
@@ -2256,6 +2268,14 @@ class App(tk.Tk):
         self._export_dir = os.path.dirname(path)
         self._status(f"Exported {len(rows)} systems to {os.path.basename(path)}.")
 
+    def _copy_selection(self) -> None:
+        """Ctrl+C: one row copies its name (to paste into the galaxy map),
+        several copy the rows as Copy rows does."""
+        if len(self.tree.selection()) > 1:
+            self._copy_rows()
+        else:
+            self._copy_name()
+
     def _copy_name(self) -> None:
         s = self._selected()
         if s:
@@ -2515,11 +2535,11 @@ class App(tk.Tk):
 
     def _update_back_button(self) -> None:
         if self._back is not None and self.result_mode == MODE_TARGET:
-            if not self.back_btn.winfo_ismapped():
-                self.back_btn.pack(side="left", padx=(0, 14),
-                                   before=self._acts.winfo_children()[1])
+            if not self.back_btn.winfo_manager():
+                self.back_btn.pack(side="left", padx=(0, 12), before=self._summary_label)
         else:
             self.back_btn.pack_forget()
+        self._place_summary()
 
     # ----------------------------------------------------------- snapshots --
     def _settings(self) -> dict:
