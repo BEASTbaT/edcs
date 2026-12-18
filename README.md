@@ -209,7 +209,9 @@ what Raven will show and why.
   distance and each stop with how far above or below your reference system
   it sits, since stars that look close from above can be far apart. Point at
   a system and every system on the map that's really within 15 LY of it is
-  ringed in green. Click a system to select its row, right-click it to watch,
+  ringed in green. **3D view** tilts the map so you can see what sits above
+  or below: drag to turn it, Shift+drag to move it, and a thin line drops
+  from each system to a grid level with your reference system. Click a system to select its row, right-click it to watch,
   flag or plan it, drag to move and use the wheel to zoom. A small inset shows
   where you are in the galaxy. The map only draws your results, so check
   claims in the game's Colonisation map before you commit.

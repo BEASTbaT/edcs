@@ -39,7 +39,7 @@ class GeometryTest(unittest.TestCase):
 
     def test_screen_round_trip_and_north_up(self):
         v = mapview.View(cx=100.0, cz=-50.0, scale=3.0, w=800, h=600)
-        sx, sy = v.to_screen(110.0, -40.0)
+        sx, sy = v.to_screen((110.0, 7.0, -40.0))
         self.assertGreater(sx, 400)          # +x to the right
         self.assertLess(sy, 300)             # +z (toward the core) up
         x, z = v.to_world(sx, sy)
@@ -65,13 +65,66 @@ class GeometryTest(unittest.TestCase):
         v = mapview.View(w=800, h=600)
         pts = [(-200.0, 5.0, 40.0), (300.0, -9.0, 400.0), (0.0, 0.0, 0.0)]
         v.fit(pts, pad=50)
-        for x, _y, z in pts:
-            self.assertTrue(v.visible(x, z))
+        for p in pts:
+            self.assertTrue(v.visible(p))
 
     def test_fit_one_system_does_not_zoom_forever(self):
         v = mapview.View(w=800, h=600)
         v.fit([(10.0, 0.0, 10.0)])
         self.assertLessEqual(v.scale, 800 / mapview.MIN_SPAN_LY)
+
+    def test_zoom_in_3d_keeps_the_point_under_the_cursor(self):
+        v = mapview.View(cx=5.0, cy=-3.0, cz=8.0, scale=2.0, w=800, h=600,
+                         yaw=40.0, pitch=25.0)
+        p = (60.0, -3.0, 30.0)
+        sx, sy = v.to_screen(p)
+        v.zoom_at(sx, sy, 1.5)
+        after = v.to_screen(p)
+        self.assertAlmostEqual(after[0], sx, places=6)
+        self.assertAlmostEqual(after[1], sy, places=6)
+
+    def test_flat_view_ignores_height(self):
+        v = mapview.View(cx=0.0, cz=0.0, scale=2.0, w=800, h=600)
+        self.assertTrue(v.flat)
+        a = v.to_screen((10.0, -500.0, 20.0))
+        b = v.to_screen((10.0, 500.0, 20.0))
+        self.assertAlmostEqual(a[0], b[0])
+        self.assertAlmostEqual(a[1], b[1])
+
+    def test_tilted_view_shows_height(self):
+        v = mapview.View(scale=2.0, w=800, h=600, pitch=30.0)
+        self.assertFalse(v.flat)
+        low = v.to_screen((0.0, 0.0, 0.0))
+        high = v.to_screen((0.0, 20.0, 0.0))
+        self.assertAlmostEqual(low[0], high[0])
+        self.assertLess(high[1], low[1])          # higher up the screen
+        # Seen from the side, the near system is in front.
+        self.assertLess(v.depth((0.0, 0.0, -50.0)), v.depth((0.0, 0.0, 50.0)))
+
+    def test_turning_stops_at_straight_down_and_below(self):
+        v = mapview.View(pitch=30.0)
+        v.turn(370.0, 500.0)
+        self.assertAlmostEqual(v.yaw, 10.0)
+        self.assertEqual(v.pitch, mapview.MAX_TURN_PITCH)
+        self.assertFalse(v.flat)       # turning never lands in the flat map
+        v.turn(0.0, -1000.0)
+        self.assertEqual(v.pitch, mapview.MIN_PITCH)
+
+    def test_moving_the_view_follows_the_screen(self):
+        v = mapview.View(scale=4.0, w=800, h=600, yaw=70.0, pitch=35.0)
+        p = (12.0, 3.0, -9.0)
+        sx, sy = v.to_screen(p)
+        v.shift(-40, 25)                           # drag the content right and down
+        nx, ny = v.to_screen(p)
+        self.assertAlmostEqual(nx - sx, 40)
+        self.assertAlmostEqual(ny - sy, -25)
+
+    def test_fit_in_3d_shows_everything(self):
+        v = mapview.View(w=800, h=600, yaw=125.0, pitch=20.0)
+        pts = [(-200.0, 80.0, 40.0), (300.0, -90.0, 400.0), (0.0, 0.0, 0.0)]
+        v.fit(pts, pad=50)
+        for p in pts:
+            self.assertTrue(v.visible(p))
 
     def test_labels_never_overlap(self):
         boxes = [(0, 0, 50, 10), (40, 5, 90, 15), (60, 0, 100, 10), (0, 20, 50, 30)]

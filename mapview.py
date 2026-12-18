@@ -32,13 +32,20 @@ GALAXY_Z = (-20000.0, 70000.0)
 MIN_SPAN_LY = 30.0          # most zoomed in: about this many LY across
 MAX_LABELS = 40             # result names drawn besides the always-labelled ones
 
-CAPTION = ("Your results seen from above, the galactic core toward the top. Only your "
-           "results and their routes are drawn, not the rest of inhabited space or "
-           "other players' colonies, and nearby claims are only what Spansh has seen. "
-           "Lines are claim chains, not flight paths. Check claims in the game's "
-           "Colonisation map before you commit.")
+CAPTION_TAIL = ("Only your results and their routes are drawn, not the rest of inhabited "
+                "space or other players' colonies, and nearby claims are only what "
+                "Spansh has seen. Lines are claim chains, not flight paths. Check claims "
+                "in the game's Colonisation map before you commit.")
+CAPTION = "Your results seen from above, the galactic core toward the top. " + CAPTION_TAIL
+CAPTION_3D = ("Your results in 3D. The grid is level with the reference system, and a "
+              "thin line drops from each system to it, so you can see what sits above "
+              "or below. " + CAPTION_TAIL)
 HELP = ("Click a system to select it  ·  right-click for actions  ·  drag to move  ·  "
         "wheel or +/− to zoom  ·  F fits the results, R the selected route")
+HELP_3D = ("Click a system to select it  ·  right-click for actions  ·  drag to turn  ·  "
+           "Shift+drag to move  ·  wheel or +/− to zoom  ·  F fits the results, R the "
+           "selected route")
+HEIGHT_LINE = "#323846"
 
 Vec = tuple[float, float, float]
 
@@ -106,22 +113,72 @@ def height_text(dy: float) -> str:
     return f"{abs(dy):,.0f} LY {'up' if dy > 0 else 'down'}"
 
 
+TOP_PITCH = 90.0            # looking straight down: the flat map
+TILT_PITCH = 30.0           # the angle the 3D view opens at
+MIN_PITCH = -89.0           # can look up from below the plane, not past it
+MAX_TURN_PITCH = TOP_PITCH - 0.5   # turning stops short of straight down: only
+                                   # the Top-down button returns to the flat map
+
+
 @dataclass
 class View:
-    """Map position: the LY point at the canvas centre and pixels per LY."""
+    """What the map shows: the LY point at the canvas centre, pixels per LY,
+    and the viewing angle. ``yaw`` turns the view around the vertical (y)
+    axis; ``pitch`` is how far above the galactic plane the eye sits, 90
+    being straight down (the top-down map: x right, z toward the core up).
+    The projection is orthographic, so the scale is the same at any depth."""
     cx: float = 0.0
+    cy: float = 0.0
     cz: float = 0.0
     scale: float = 4.0
     w: int = 800
     h: int = 600
+    yaw: float = 0.0
+    pitch: float = TOP_PITCH
 
-    def to_screen(self, x: float, z: float) -> tuple[float, float]:
-        return (self.w / 2 + (x - self.cx) * self.scale,
-                self.h / 2 - (z - self.cz) * self.scale)
+    @property
+    def flat(self) -> bool:
+        return self.pitch >= TOP_PITCH - 1e-9
+
+    def axes(self) -> tuple[Vec, Vec, Vec]:
+        """World directions of screen right, screen up and into the screen."""
+        yw, pt = math.radians(self.yaw), math.radians(self.pitch)
+        right = (math.cos(yw), 0.0, math.sin(yw))
+        ahead = (-math.sin(yw), 0.0, math.cos(yw))        # level, away from the eye
+        up = (ahead[0] * math.sin(pt), math.cos(pt), ahead[2] * math.sin(pt))
+        depth = (ahead[0] * math.cos(pt), -math.sin(pt), ahead[2] * math.cos(pt))
+        return right, up, depth
+
+    def to_screen(self, p: Sequence[float]) -> tuple[float, float]:
+        right, up, _depth = self.axes()
+        d = (p[0] - self.cx, p[1] - self.cy, p[2] - self.cz)
+        u = d[0] * right[0] + d[2] * right[2]
+        v = d[0] * up[0] + d[1] * up[1] + d[2] * up[2]
+        return self.w / 2 + u * self.scale, self.h / 2 - v * self.scale
+
+    def depth(self, p: Sequence[float]) -> float:
+        """Larger is further from the eye (drawn first)."""
+        _r, _u, depth = self.axes()
+        return ((p[0] - self.cx) * depth[0] + (p[1] - self.cy) * depth[1]
+                + (p[2] - self.cz) * depth[2])
+
+    def shift(self, dx_px: float, dy_px: float) -> None:
+        """Move the view centre by a screen offset (content moves the other way)."""
+        right, up, _depth = self.axes()
+        a, b = dx_px / self.scale, -dy_px / self.scale
+        self.cx += right[0] * a + up[0] * b
+        self.cy += up[1] * b
+        self.cz += right[2] * a + up[2] * b
 
     def to_world(self, sx: float, sy: float) -> tuple[float, float]:
-        return (self.cx + (sx - self.w / 2) / self.scale,
-                self.cz - (sy - self.h / 2) / self.scale)
+        """Galactic x, z under a screen point; exact on the flat map."""
+        right, up, _depth = self.axes()
+        a, b = (sx - self.w / 2) / self.scale, -(sy - self.h / 2) / self.scale
+        return self.cx + right[0] * a + up[0] * b, self.cz + right[2] * a + up[2] * b
+
+    def turn(self, d_yaw: float, d_pitch: float) -> None:
+        self.yaw = (self.yaw + d_yaw) % 360.0
+        self.pitch = min(max(self.pitch + d_pitch, MIN_PITCH), MAX_TURN_PITCH)
 
     def clamp(self) -> None:
         lo = self.w / (GALAXY_X[1] - GALAXY_X[0])
@@ -131,24 +188,33 @@ class View:
     def fit(self, xyzs: Sequence[Sequence[float]], pad: float = 50) -> None:
         if not xyzs:
             return
-        xs = [p[0] for p in xyzs]
-        zs = [p[2] for p in xyzs]
-        self.cx, self.cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
-        span_x = max(max(xs) - min(xs), MIN_SPAN_LY)
-        span_z = max(max(zs) - min(zs), MIN_SPAN_LY)
-        self.scale = min((self.w - 2 * pad) / span_x, (self.h - 2 * pad) / span_z)
+        self.cx = (min(p[0] for p in xyzs) + max(p[0] for p in xyzs)) / 2
+        self.cy = (min(p[1] for p in xyzs) + max(p[1] for p in xyzs)) / 2
+        self.cz = (min(p[2] for p in xyzs) + max(p[2] for p in xyzs)) / 2
+        right, up, _depth = self.axes()
+        us = [(p[0] - self.cx) * right[0] + (p[2] - self.cz) * right[2] for p in xyzs]
+        vs = [(p[0] - self.cx) * up[0] + (p[1] - self.cy) * up[1]
+              + (p[2] - self.cz) * up[2] for p in xyzs]
+        # Centre on what's on screen, not the box (they differ once tilted).
+        mid_u, mid_v = (min(us) + max(us)) / 2, (min(vs) + max(vs)) / 2
+        self.cx += right[0] * mid_u + up[0] * mid_v
+        self.cy += up[1] * mid_v
+        self.cz += right[2] * mid_u + up[2] * mid_v
+        span_u = max(max(us) - min(us), MIN_SPAN_LY)
+        span_v = max(max(vs) - min(vs), MIN_SPAN_LY)
+        self.scale = min((self.w - 2 * pad) / span_u, (self.h - 2 * pad) / span_v)
         self.clamp()
 
     def zoom_at(self, sx: float, sy: float, factor: float) -> None:
-        wx, wz = self.to_world(sx, sy)
+        """Zoom, keeping the point under the cursor where it is on screen."""
+        old = self.scale
         self.scale *= factor
         self.clamp()
-        # Keep the LY point under the cursor where it was.
-        self.cx = wx - (sx - self.w / 2) / self.scale
-        self.cz = wz + (sy - self.h / 2) / self.scale
+        k = self.scale / old - 1
+        self.shift((sx - self.w / 2) * k, (sy - self.h / 2) * k)
 
-    def visible(self, x: float, z: float, margin: float = 0) -> bool:
-        sx, sy = self.to_screen(x, z)
+    def visible(self, p: Sequence[float], margin: float = 0) -> bool:
+        sx, sy = self.to_screen(p)
         return -margin <= sx <= self.w + margin and -margin <= sy <= self.h + margin
 
 
@@ -198,6 +264,7 @@ class MapWindow(tk.Toplevel):
         self._hits: list[tuple[float, float, str, object]] = []   # sx, sy, kind, ref
         self._drag: tuple[int, int, int, int] | None = None
         self._dragged = False
+        self._turning = False       # a drag is turning the 3D view (keep redraws light)
         self._pending = False
 
         card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
@@ -209,8 +276,12 @@ class MapWindow(tk.Toplevel):
                           ("Fit results", self.fit_results)):
             ttk.Button(top, text=text, style="Small.TButton", width=0,
                        command=cmd).pack(side="right", padx=2)
-        caption = ttk.Label(card, text=CAPTION, style="CardMuted.TLabel", wraplength=980,
-                            justify="left")
+        self.mode_btn = ttk.Button(top, text="3D view", style="Small.TButton", width=0,
+                                   command=self.toggle_3d)
+        self.mode_btn.pack(side="right", padx=(2, 12))
+        self.caption_var = tk.StringVar(value=CAPTION)
+        caption = ttk.Label(card, textvariable=self.caption_var, style="CardMuted.TLabel",
+                            wraplength=980, justify="left")
         caption.pack(fill="x", pady=(6, 6))
         caption.bind("<Configure>", lambda e: caption.configure(
             wraplength=max(e.width - 4, 200)))
@@ -259,7 +330,7 @@ class MapWindow(tk.Toplevel):
     def update_data(self, data: MapData) -> None:
         old = self.data
         self.data = data
-        self._hover = None    # it pointed into the old data
+        self._hover = self._find_again(self._hover)   # it pointed into the old data
         if data.generation != self._generation:
             self._generation, self._auto = data.generation, True
         if self._auto:
@@ -267,6 +338,25 @@ class MapWindow(tk.Toplevel):
         elif data.selected and data.selected != old.selected:
             self._reveal(data.selected[0])
         self._schedule()
+
+    def _find_again(self, hover: tuple[str, object] | None) -> tuple[str, object] | None:
+        """The hovered system in fresh data, or None if it's gone."""
+        if hover is None:
+            return None
+        kind, thing = hover
+        data = self.data
+        if kind == "point":
+            new = next((p for p in data.points if p.key == thing.key), None)
+        elif kind == "competitor":
+            new = next((c for c in data.competitors if c.get("id64") == thing.get("id64")),
+                       None)
+        else:
+            stops = [st for k in data.selected for st in data.routes.get(k, ())]
+            if data.reference:
+                stops.append(data.reference)
+            new = next((st for st in stops if st.name == thing.name
+                        and st.kind == thing.kind and st.xyz), None)
+        return (kind, new) if new is not None else None
 
     def _point_xyzs(self) -> list[Vec]:
         out = [p.xyz for p in self.data.points]
@@ -301,11 +391,35 @@ class MapWindow(tk.Toplevel):
         if not self._fit_route_quiet():
             self.status_var.set("Select a target with a planned route to fit it.")
 
+    def toggle_3d(self) -> None:
+        v = self.view
+        if v.flat:
+            v.yaw, v.pitch = 0.0, TILT_PITCH
+            self.mode_btn.configure(text="Top-down")
+        else:
+            v.yaw, v.pitch = 0.0, TOP_PITCH
+            self.mode_btn.configure(text="3D view")
+        self.caption_var.set(CAPTION if v.flat else CAPTION_3D)
+        if self._auto:
+            self._fit_all()     # otherwise the map turns about the spot in view
+        self._draw_legend()
+        self._schedule()
+
+    def _plane_y(self) -> float:
+        """Height of the 3D grid: the reference system's (or the route
+        start's), else the middle height of the results, so it stays put
+        while the view moves."""
+        base = self._height_base()
+        if base is not None:
+            return base[0]
+        ys = sorted(p.xyz[1] for p in self.data.points)
+        return ys[len(ys) // 2] if ys else 0.0
+
     def _reveal(self, key: str) -> None:
         """Pan (never zoom) so a newly selected system is on screen."""
         p = next((p for p in self.data.points if p.key == key), None)
-        if p and not self.view.visible(p.xyz[0], p.xyz[2], margin=-40 * self.px):
-            self.view.cx, self.view.cz = p.xyz[0], p.xyz[2]
+        if p and not self.view.visible(p.xyz, margin=-40 * self.px):
+            self.view.cx, self.view.cy, self.view.cz = p.xyz
 
     # ------------------------------------------------------------ drawing --
     def _schedule(self) -> None:
@@ -338,6 +452,7 @@ class MapWindow(tk.Toplevel):
         c.delete("all")
         self._hits = []
         self._draw_grid()
+        self._height_lines()
 
         selected = set(self.data.selected)
         sel_key = self.data.selected[0] if self.data.selected else None
@@ -352,7 +467,7 @@ class MapWindow(tk.Toplevel):
             for st in stops:
                 if not st.xyz or st.kind == "target":
                     continue
-                sx, sy = v.to_screen(st.xyz[0], st.xyz[2])
+                sx, sy = v.to_screen(st.xyz)
                 if st.kind == "start":
                     self._diamond(sx, sy, 5 * px, theme.INFO, hollow=st.pretend)
                 else:
@@ -363,8 +478,11 @@ class MapWindow(tk.Toplevel):
 
         labels: list[tuple[float, float, str, str, object]] = []   # sx, sy, text, colour, font
         r = 4 * px
-        for p in self.data.points:
-            sx, sy = v.to_screen(p.xyz[0], p.xyz[2])
+        points = self.data.points
+        if not v.flat:   # far systems first, so nearer ones draw over them
+            points = sorted(points, key=lambda q: -v.depth(q.xyz))
+        for p in points:
+            sx, sy = v.to_screen(p.xyz)
             if not (-20 <= sx <= v.w + 20 and -20 <= sy <= v.h + 20):
                 continue
             fill = STYLE_FILL.get(p.style, theme.TEXT)
@@ -388,7 +506,7 @@ class MapWindow(tk.Toplevel):
         ref = self.data.reference
         if ref and ref.xyz and not (sel_route and sel_route[0].xyz
                                     and dist(sel_route[0].xyz, ref.xyz) < 0.01):
-            sx, sy = v.to_screen(ref.xyz[0], ref.xyz[2])
+            sx, sy = v.to_screen(ref.xyz)
             self._diamond(sx, sy, 6 * px, theme.INFO, hollow=ref.pretend)
             self._hits.append((sx, sy, "stop", ref))
             labels.insert(0, (sx, sy, ref.name + (" ◇" if ref.pretend else "")
@@ -413,33 +531,75 @@ class MapWindow(tk.Toplevel):
     def _draw_grid(self) -> None:
         c, v, px = self.canvas, self.view, self.px
         step = nice_step(90 * px / v.scale)
-        x0, z1 = v.to_world(0, 0)
-        x1, z0 = v.to_world(v.w, v.h)
-        x = math.floor(x0 / step) * step
-        while x <= x1:
-            sx, _ = v.to_screen(x, 0)
-            c.create_line(sx, 0, sx, v.h, fill=GRID)
-            x += step
-        z = math.floor(z0 / step) * step
-        while z <= z1:
-            _, sy = v.to_screen(0, z)
-            c.create_line(0, sy, v.w, sy, fill=GRID)
-            z += step
         self._grid_step = step
+        if v.flat:
+            x0, z1 = v.to_world(0, 0)
+            x1, z0 = v.to_world(v.w, v.h)
+            x = math.floor(x0 / step) * step
+            while x <= x1:
+                sx, _ = v.to_screen((x, 0.0, v.cz))
+                c.create_line(sx, 0, sx, v.h, fill=GRID)
+                x += step
+            z = math.floor(z0 / step) * step
+            while z <= z1:
+                _, sy = v.to_screen((v.cx, 0.0, z))
+                c.create_line(0, sy, v.w, sy, fill=GRID)
+                z += step
+            return
+        # 3D: a square of grid lines level with the reference system,
+        # around the point the view turns about.
+        y = self._plane_y()
+        reach = max(v.w, v.h) / v.scale * 0.75
+        n = max(1, min(int(reach / step), 30))
+        mx = math.floor(v.cx / step) * step
+        mz = math.floor(v.cz / step) * step
+        lo_x, hi_x = mx - n * step, mx + n * step
+        lo_z, hi_z = mz - n * step, mz + n * step
+        for i in range(-n, n + 1):
+            x = mx + i * step
+            c.create_line(*v.to_screen((x, y, lo_z)), *v.to_screen((x, y, hi_z)), fill=GRID)
+            z = mz + i * step
+            c.create_line(*v.to_screen((lo_x, y, z)), *v.to_screen((hi_x, y, z)), fill=GRID)
+
+    def _height_lines(self) -> None:
+        """3D only: a thin line from each system to the grid, and a foot mark."""
+        if self.view.flat:
+            return
+        c, v, px = self.canvas, self.view, self.px
+        y = self._plane_y()
+        seen = set()
+        things = [p.xyz for p in self.data.points]
+        for key in self._drawn_routes():
+            things.extend(st.xyz for st in self.data.routes[key] if st.xyz)
+        ref = self.data.reference
+        if ref and ref.xyz:
+            things.append(ref.xyz)
+        f = 1.5 * px
+        for xyz in things:
+            if xyz in seen:
+                continue
+            seen.add(xyz)
+            top = v.to_screen(xyz)
+            foot = v.to_screen((xyz[0], y, xyz[2]))
+            if abs(top[1] - foot[1]) + abs(top[0] - foot[0]) < 2:
+                continue
+            c.create_line(*top, *foot, fill=HEIGHT_LINE)
+            c.create_oval(foot[0] - f, foot[1] - f, foot[0] + f, foot[1] + f,
+                          fill=HEIGHT_LINE, outline="")
 
     def _route_line(self, stops: list[Stop], colour: str, width: int) -> None:
         pts = [s.xyz for s in stops if s.xyz]
         for a, b in zip(pts, pts[1:]):
-            ax, ay = self.view.to_screen(a[0], a[2])
-            bx, by = self.view.to_screen(b[0], b[2])
+            ax, ay = self.view.to_screen(a)
+            bx, by = self.view.to_screen(b)
             self.canvas.create_line(ax, ay, bx, by, fill=colour, width=width)
 
     def _draw_route(self, stops: list[Stop], labels: list) -> None:
         c, v, px = self.canvas, self.view, self.px
         known = [s for s in stops if s.xyz]
         for a, b in zip(known, known[1:]):
-            ax, ay = v.to_screen(a.xyz[0], a.xyz[2])
-            bx, by = v.to_screen(b.xyz[0], b.xyz[2])
+            ax, ay = v.to_screen(a.xyz)
+            bx, by = v.to_screen(b.xyz)
             hop = dist(a.xyz, b.xyz)
             warn = hop >= EDGE_HOP_LY
             colour = theme.WARN if warn else theme.MUTED
@@ -454,7 +614,7 @@ class MapWindow(tk.Toplevel):
                               font=self.fonts.small, tags="hoplabel")
         base = self._height_base()
         for s in known:
-            sx, sy = v.to_screen(s.xyz[0], s.xyz[2])
+            sx, sy = v.to_screen(s.xyz)
             if s.kind == "start":
                 self._diamond(sx, sy, 7 * px, theme.INFO, hollow=s.pretend)
             elif s.kind == "bridge":
@@ -486,7 +646,7 @@ class MapWindow(tk.Toplevel):
         for comp in self.data.competitors:
             if comp.get("x") is None:
                 continue
-            sx, sy = v.to_screen(comp["x"], comp["z"])
+            sx, sy = v.to_screen((comp["x"], comp["y"], comp["z"]))
             if comp.get("kind") == "populated":
                 c.create_line(sx - h, sy - h, sx + h, sy + h, fill=theme.WARN, width=2)
                 c.create_line(sx - h, sy + h, sx + h, sy - h, fill=theme.WARN, width=2)
@@ -508,7 +668,7 @@ class MapWindow(tk.Toplevel):
         wanted: list[tuple[float, float, str, str, object]] = []
         if hover and hover[0] == "point":
             p = hover[1]
-            sx, sy = self.view.to_screen(p.xyz[0], p.xyz[2])
+            sx, sy = self.view.to_screen(p.xyz)
             wanted.append((sx, sy, p.mark + p.name, theme.TEXT, self.fonts.bold))
         must = [f[:5] for f in fixed if f[5]]
         wanted.extend(must)
@@ -518,6 +678,8 @@ class MapWindow(tk.Toplevel):
         ranked.sort(key=lambda h: (h[3].key not in selected,
                                    -(h[3].score if h[3].score is not None else -1e9)))
         extra = 0
+        if self._turning:      # names of the best results come back on release
+            ranked = [h for h in ranked if h[3].key in selected]
         for sx, sy, _kind, p in ranked:
             if p.key in selected or extra < MAX_LABELS:
                 if p.key not in selected:
@@ -560,8 +722,8 @@ class MapWindow(tk.Toplevel):
     def _hover_xy(self) -> tuple[float, float]:
         kind, thing = self._hover
         if kind == "competitor":
-            return self.view.to_screen(thing["x"], thing["z"])
-        return self.view.to_screen(thing.xyz[0], thing.xyz[2])
+            return self.view.to_screen((thing["x"], thing["y"], thing["z"]))
+        return self.view.to_screen(thing.xyz)
 
     def _all_systems(self) -> list[tuple[object, Vec]]:
         """Every system drawn, once each: results, the selected route, the
@@ -611,7 +773,7 @@ class MapWindow(tk.Toplevel):
         c, v, px = self.canvas, self.view, self.px
         rr = 9 * px
         for other in near:
-            sx, sy = v.to_screen(other.xyz[0], other.xyz[2])
+            sx, sy = v.to_screen(other.xyz)
             c.create_oval(sx - rr, sy - rr, sx + rr, sy + rr, outline=theme.GOOD,
                           width=2, dash=(3, 2), tags="ring")
 
@@ -620,11 +782,17 @@ class MapWindow(tk.Toplevel):
         # Scale bar: 15 LY, the claim range, unless that's too small to see.
         bar_ly = CLAIM_LY if CLAIM_LY * v.scale >= 25 * px else nice_step(60 * px / v.scale)
         bx, by = 14 * px, v.h - 16 * px
-        c.create_line(bx, by, bx + bar_ly * v.scale, by, fill=theme.MUTED, width=2)
-        for x in (bx, bx + bar_ly * v.scale):
-            c.create_line(x, by - 4 * px, x, by + 4 * px, fill=theme.MUTED, width=2)
-        label = (f"{bar_ly:,.0f} LY (claim range)" if bar_ly == CLAIM_LY
-                 else f"{bar_ly:,.0f} LY")
+        if v.flat:
+            c.create_line(bx, by, bx + bar_ly * v.scale, by, fill=theme.MUTED, width=2)
+            for x in (bx, bx + bar_ly * v.scale):
+                c.create_line(x, by - 4 * px, x, by + 4 * px, fill=theme.MUTED, width=2)
+            label = (f"{bar_ly:,.0f} LY (claim range)" if bar_ly == CLAIM_LY
+                     else f"{bar_ly:,.0f} LY")
+        else:
+            # A tilted view shrinks distances along the line of sight, so a
+            # scale bar would mislead; the hop labels give real distances.
+            label = "3D view"
+            by += 8 * px
         base = self._height_base()
         if base is not None:
             label += f"   ·   heights up or down from {base[1]}"
@@ -633,14 +801,16 @@ class MapWindow(tk.Toplevel):
 
         # Which way the core is, from the middle of the map.
         core = sky.CORE
-        dx, dz = core[0] - v.cx, core[2] - v.cz
-        far = math.hypot(dx, dz)
-        if v.visible(core[0], core[2]):
-            sx, sy = v.to_screen(core[0], core[2])
+        far = dist((v.cx, v.cy, v.cz), core)
+        csx, csy = v.to_screen(core)
+        dx, dy = csx - v.w / 2, csy - v.h / 2
+        on_screen = math.hypot(dx, dy)
+        if v.visible(core) or on_screen < 1:
+            sx, sy = v.to_screen(core)
             c.create_text(sx, sy, text="✶ Sgr A*", fill=theme.MUTED, font=self.fonts.small)
         else:
             ax, ay = v.w - 70 * px, 26 * px
-            ux, uy = dx / far, -dz / far
+            ux, uy = dx / on_screen, dy / on_screen
             L = 16 * px
             c.create_line(ax - ux * L, ay - uy * L, ax + ux * L, ay + uy * L,
                           fill=theme.MUTED, width=2, arrow="last",
@@ -677,10 +847,9 @@ class MapWindow(tk.Toplevel):
             c.create_text(sx + off, sy, text=name, fill=colour, font=self.fonts.small,
                           anchor=side)
         # The part of the galaxy on screen now, at least a few pixels big.
-        wx0, wz1 = v.to_world(0, 0)
-        wx1, wz0 = v.to_world(v.w, v.h)
-        ax, ay = at(wx0, wz1)
-        bx, by = at(wx1, wz0)
+        corners = [v.to_world(sx, sy) for sx in (0, v.w) for sy in (0, v.h)]
+        ax, ay = at(min(x for x, _ in corners), max(z for _, z in corners))
+        bx, by = at(max(x for x, _ in corners), min(z for _, z in corners))
         mx, my = (ax + bx) / 2, (ay + by) / 2
         half_w = max((bx - ax) / 2, 3 * px)
         half_h = max((by - ay) / 2, 3 * px)
@@ -727,6 +896,13 @@ class MapWindow(tk.Toplevel):
             c.create_line(x, y, x + 22 * px, y, fill=theme.WARN, width=2, dash=(6, 4))
             return None, 22 * px
 
+        def drop(x, y):
+            c.create_line(x + 5 * px, y - 8 * px, x + 5 * px, y + 6 * px, fill=HEIGHT_LINE,
+                          width=2)
+            c.create_oval(x + 3 * px, y + 4 * px, x + 7 * px, y + 8 * px, fill=HEIGHT_LINE,
+                          outline="")
+            return None, 10 * px
+
         def cross(x, y):
             c.create_line(x, y - h, x + 2 * h, y + h, fill=theme.WARN, width=2)
             c.create_line(x, y + h, x + 2 * h, y - h, fill=theme.WARN, width=2)
@@ -745,6 +921,8 @@ class MapWindow(tk.Toplevel):
                  (cross, "Inhabited near target"),
                  (triangle, "Claim in progress near target"),
                  (ring(theme.GOOD, (3, 2)), "Within 15 LY of the system under the pointer")]
+        if not self.view.flat:
+            items.append((drop, "Line down or up to the grid (level with the reference)"))
         x, y = 8 * px, 12 * px
         for draw, label in items:
             need = 20 * px + self.fonts.small.measure(label) + 16 * px
@@ -790,7 +968,7 @@ class MapWindow(tk.Toplevel):
                     bits.append(f"{n} system{'' if n == 1 else 's'} shown within 15 LY")
                 parts.append(" · ".join(bits))
         else:
-            parts.append(HELP)
+            parts.append(HELP if self.view.flat else HELP_3D)
         if self.data.missing_points:
             n = self.data.missing_points
             parts.append(f"{n} result{'' if n == 1 else 's'} with no known position")
@@ -841,14 +1019,17 @@ class MapWindow(tk.Toplevel):
             return
         self._dragged = True
         self._auto = False
-        self.view.cx -= (e.x - lx) / self.view.scale
-        self.view.cz += (e.y - ly) / self.view.scale
+        if self.view.flat or e.state & 0x0001:     # Shift: move the 3D view
+            self.view.shift(-(e.x - lx), -(e.y - ly))
+        else:
+            self._turning = True
+            self.view.turn(-(e.x - lx) * 0.4, (e.y - ly) * 0.4)
         self._drag = (sx, sy, e.x, e.y)
         self._schedule()
 
     def _on_release(self, e) -> None:
         dragged = self._dragged
-        self._drag, self._dragged = None, False
+        self._drag, self._dragged, self._turning = None, False, False
         if dragged:
             self._schedule()
             return
@@ -895,7 +1076,5 @@ class MapWindow(tk.Toplevel):
 
     def _pan_keys(self, dx: int, dy: int) -> None:
         self._auto = False
-        step = self.view.w / 8 / self.view.scale
-        self.view.cx += dx * step
-        self.view.cz -= dy * step
+        self.view.shift(dx * self.view.w / 8, dy * self.view.w / 8)
         self._schedule()
