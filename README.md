@@ -203,6 +203,16 @@ what Raven will show and why.
   much cargo and roughly what the claims cost, plus the rules that catch
   people out along the way (the beacon's 24 hours, the build limit of about
   4 weeks, keeping the next claim for your squadron, medium pads only).
+- **A map** (the **Map** button at the top) shows your results from above,
+  coloured like the table, with the selected system's route drawn from start
+  to target (Ctrl-click a few systems to compare their routes). Each hop is labelled with its real
+  distance and each stop with how far above or below your reference system
+  it sits, since stars that look close from above can be far apart. Point at
+  a system and every system on the map that's really within 15 LY of it is
+  ringed in green. Click a system to select its row, right-click it to watch,
+  flag or plan it, drag to move and use the wheel to zoom. A small inset shows
+  where you are in the galaxy. The map only draws your results, so check
+  claims in the game's Colonisation map before you commit.
 - **One-click links** to the system on Spansh, Raven Colonial, Inara and EDSM,
   and to Spansh's own bridge plotter as a second opinion.
 - **A full score breakdown** showing exactly why a system ranked where it did.

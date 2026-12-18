@@ -680,8 +680,17 @@ def bridge_plotter_url(source: str, destination: str) -> str:
             + urlencode({"source": source, "destination": destination}))
 
 
+_coords: dict[int, list[float]] = {}   # positions seen by resolve_system_names
+
+
+def known_coords(id64: int | None) -> list[float] | None:
+    """Position of a system resolve_system_names has looked up, if any."""
+    return _coords.get(id64) if id64 is not None else None
+
+
 def resolve_system_names(id64s: list[int]) -> dict[int, str]:
-    """Resolve system id64s (e.g. nearest_populated_id64) to names in batches."""
+    """Resolve system id64s (e.g. nearest_populated_id64) to names in batches.
+    Their positions are kept for known_coords (the map draws them)."""
     names: dict[int, str] = {}
     unique = list(dict.fromkeys(id64s))
     for i in range(0, len(unique), 100):
@@ -696,6 +705,10 @@ def resolve_system_names(id64s: list[int]) -> dict[int, str]:
             continue  # names are cosmetic; don't fail the whole search
         for r in resp.json().get("results", []):
             names[r["id64"]] = r["name"]
+            try:
+                _coords[r["id64"]] = [float(r["x"]), float(r["y"]), float(r["z"])]
+            except (KeyError, TypeError, ValueError):
+                pass
     return names
 
 

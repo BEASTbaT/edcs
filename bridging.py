@@ -97,6 +97,9 @@ class BridgeStep:
     far_star_ls: float = 0.0      # furthest non-main star from arrival
     score: float = 0.0            # bridge suitability, 0-10
     notes: list[str] = field(default_factory=list)
+    x: float | None = None        # galactic position, LY (None in older saves)
+    y: float | None = None
+    z: float | None = None
 
 
 @dataclass
@@ -109,6 +112,10 @@ class BridgePlan:
     anchor_distance: float = 0.0  # anchor -> first bridge (or target)
     anchor_pretend: bool = False  # the anchor is only treated as colonised
     competing: list[str] = field(default_factory=list)
+    # The same activity with positions, for the map: dicts of name, id64,
+    # x, y, z, distance and kind ("populated" or "claim").
+    competitors: list[dict] = field(default_factory=list)
+    anchor_xyz: list[float] | None = None   # the start's position, if known
     queries: int = 0
     message: str = ""
 
@@ -180,20 +187,42 @@ def _claimable_bridge(hit: dict) -> bool:
             and spansh.is_truly_unclaimed(hit))
 
 
-def _competition(target: dict, around: list[dict]) -> list[str]:
+def _xyz(hit: dict) -> list[float] | None:
+    try:
+        return [float(hit["x"]), float(hit["y"]), float(hit["z"])]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _competitors(target: dict, around: list[dict]) -> list[dict]:
     """Other activity within claim range of the target. A claim in progress
     nearby means someone may be bridging here and the target becomes
     directly claimable once their port completes."""
-    notes = []
+    found = []
     for h in around:
         if h["id64"] == target["id64"]:
             continue
-        d = h.get("distance", 0.0)
         if (h.get("population") or 0) > 0:
-            notes.append(f"{h['name']} ({d:.1f} LY) is populated: the target "
-                         "may already be directly claimable (Spansh data lag)")
+            kind = "populated"
         elif h.get("is_being_colonised"):
-            notes.append(f"{h['name']} ({d:.1f} LY) has a claim in progress: "
+            kind = "claim"
+        else:
+            continue
+        xyz = _xyz(h) or [None, None, None]
+        found.append({"name": h["name"], "id64": h["id64"], "kind": kind,
+                      "distance": h.get("distance", 0.0),
+                      "x": xyz[0], "y": xyz[1], "z": xyz[2]})
+    return found
+
+
+def _competition(target: dict, around: list[dict]) -> list[str]:
+    notes = []
+    for c in _competitors(target, around):
+        if c["kind"] == "populated":
+            notes.append(f"{c['name']} ({c['distance']:.1f} LY) is populated: the target "
+                         "may already be directly claimable (Spansh data lag)")
+        else:
+            notes.append(f"{c['name']} ({c['distance']:.1f} LY) has a claim in progress: "
                          "someone may be bridging toward this target")
     return notes
 
@@ -289,7 +318,9 @@ def plan_route(
 
     chain: list[dict] | None = None
     try:
-        plan.competing = _competition(target, around(target))
+        nearby = around(target)
+        plan.competing = _competition(target, nearby)
+        plan.competitors = _competitors(target, nearby)
         for k in range(lower, max_bridges + 1):
             chain = extend(target, k, {target["id64"]})
             if chain is not None:
@@ -311,6 +342,7 @@ def plan_route(
     for hit in chain:
         step = score_bridge(hit)
         step.hop_ly = _distance(prev, hit) if prev else step.nearest_populated
+        step.x, step.y, step.z = _xyz(hit) or (None, None, None)
         plan.bridges.append(step)
         prev = hit
     plan.final_hop_ly = _distance(chain[-1], target)
@@ -322,6 +354,15 @@ def plan_route(
         plan.anchor_name = anchor["name"]
     elif resolve_names and plan.anchor_id64:
         plan.anchor_name = resolve_names([plan.anchor_id64]).get(plan.anchor_id64, "")
+    if plan.anchor_pretend:
+        plan.anchor_xyz = _xyz(anchor)
+    elif plan.anchor_id64:
+        # The start may be among the neighbours already fetched; otherwise
+        # the name lookup above has just fetched its position.
+        near = next((h for found in cache.values() for h in found
+                     if h["id64"] == plan.anchor_id64), None)
+        plan.anchor_xyz = (_xyz(near) if near else None) or spansh.known_coords(
+            plan.anchor_id64)
     plan.message = (f"{plan.count} bridge outpost{'s' if plan.count != 1 else ''}: "
                     f"{plan.count * OUTPOST_TONNES:,} t of cargo and about "
                     f"{buildplan.credits(plan.count * buildplan.CLAIM_FEE_CR)} in "

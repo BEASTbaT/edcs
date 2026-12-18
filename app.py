@@ -34,6 +34,7 @@ import dumpcache
 import eta
 import export
 import features
+import mapview
 import neterrors
 import notesview
 import purposes
@@ -141,6 +142,9 @@ class App(tk.Tk):
         self._back: dict | None = None        # results to return to after a targeted search
         self.flags = state.load_flags()       # systems the player marked unavailable
         self.watch = state.load_watch()       # systems the player keeps an eye on
+        self._map_win: mapview.MapWindow | None = None
+        self._map_pending = False
+        self._positions_for: object = None    # results whose missing positions were fetched
         self._watch_win: watchview.WatchWindow | None = None
         self._watch_thread: threading.Thread | None = None
         self._watch_keep: set[str] = set()      # rows whose next route the watchlist keeps
@@ -227,6 +231,9 @@ class App(tk.Tk):
         self.watch_btn = ttk.Button(hdr, text="★ Watchlist", style="Small.TButton",
                                     command=self.show_watchlist)
         self.watch_btn.pack(side="right", anchor="s", padx=(0, 6), pady=(0, 2))
+        ttk.Button(hdr, text="Map", style="Small.TButton",
+                   command=self.show_map).pack(side="right", anchor="s", padx=(0, 6),
+                                               pady=(0, 2))
         # Shown only when a newer release exists.
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
@@ -738,6 +745,7 @@ class App(tk.Tk):
         self._update_back_button()
         self._update_summary()
         self._show_detail(None)
+        self._map_changed()
 
     def _anchor(self) -> dict | None:
         """The system the shown results treat as colonised, if any. Read from
@@ -948,6 +956,7 @@ class App(tk.Tk):
             q.put(("status", f"Looking up {ref}"))
             found = spansh.find_system(ref)
             canonical = found["name"]
+            q.put(("ref_xyz", bridging._xyz(found)))
             if canonical != ref:
                 q.put(("reference", canonical))
                 ref = canonical
@@ -1467,6 +1476,11 @@ class App(tk.Tk):
                     self.ref_var.set(msg[1])
                     if self.query:
                         self.query["reference"] = msg[1]
+                elif kind == "ref_xyz":
+                    if self.query is not None and msg[1]:
+                        self.query["ref_xyz"] = msg[1]
+                elif kind == "positions":
+                    self._apply_positions(*msg[1:])
                 elif kind == "anchor":
                     if self.query is not None:
                         if msg[1]:
@@ -1859,6 +1873,7 @@ class App(tk.Tk):
             if not s.detailed:
                 tags.append("estimate")
             self.tree.item(iid, tags=tags)
+        self._map_changed()
 
     # ------------------------------------------------------------- details --
     def _selected_iid(self) -> str | None:
@@ -1880,6 +1895,7 @@ class App(tk.Tk):
             self._start_worker(self._plan_worker, iid)
         self._show_detail(self._selected())
         self._schedule_raven_check()
+        self._map_changed()
 
     # --------------------------------------------------------------- raven --
     def _schedule_raven_check(self) -> None:
@@ -2571,6 +2587,163 @@ class App(tk.Tk):
                 on_check=lambda: self.check_watchlist(manual=True))
         self._mark_watch_seen()
         self._refresh_watch_window()
+
+    # ----------------------------------------------------------------- map --
+    def show_map(self) -> None:
+        win = self._map_win
+        if win is not None and win.winfo_exists():
+            win.lift()
+        else:
+            self._map_win = mapview.MapWindow(
+                self, self.fonts, on_select=self._map_select,
+                on_copy=lambda name: self._copy(name, "system"),
+                actions=[("★ Watch / unwatch", self.watch_selected),
+                         ("Plan bridge", self.plan_selected),
+                         ("⚑ Unavailable", self.flag_selected),
+                         ("Unflag", self.unflag_selected)])
+            self._map_win.focus_set()
+        self._map_pending = False
+        self._map_win.update_data(self._map_data())
+
+    def _map_changed(self) -> None:
+        """Redraw the map, if it's open, once the current change settles."""
+        win = self._map_win
+        if win is None or not win.winfo_exists() or self._map_pending:
+            return
+        self._map_pending = True
+
+        def refresh() -> None:
+            self._map_pending = False
+            if self._map_win is not None and self._map_win.winfo_exists():
+                self._map_win.update_data(self._map_data())
+        self.after_idle(refresh)
+
+    def _fetch_missing_positions(self) -> None:
+        """Routes planned before EDCS kept positions (and the reference of
+        such a search) can't be drawn. Fetch the missing positions once per
+        set of results, in one batched lookup, and keep them with the plans."""
+        generation = (self.searched_at, self.result_mode)
+        if self._positions_for == generation:
+            return
+        ids: set[int] = set()
+        for iid, plan in self.plans.items():
+            if plan.status != "ok":
+                continue
+            ids.update(b.id64 for b in plan.bridges if b.x is None)
+            if plan.anchor_xyz is None and plan.anchor_id64 and not plan.anchor_pretend:
+                ids.add(plan.anchor_id64)
+        ids.update(int(i) for i in self.tree.get_children()
+                   if bridging._xyz(self.hits.get(i) or {}) is None)
+        query = self.query or {}
+        ref = (query.get("reference") if self.result_mode != MODE_TARGET
+               and not query.get("ref_xyz") else None)
+        # Treat-as-colonised plans already carry the start's position.
+        anchor_xyz = bridging._xyz(self._anchor() or {})
+        if anchor_xyz:
+            for plan in self.plans.values():
+                if plan.status == "ok" and plan.anchor_pretend and plan.anchor_xyz is None:
+                    plan.anchor_xyz = list(anchor_xyz)
+                    self._map_changed()
+        self._positions_for = generation
+        if not ids and not ref:
+            return
+        q = self.msg_queue
+
+        def work() -> None:
+            coords: dict[int, list[float]] = {}
+            ref_xyz = None
+            try:
+                if ids:
+                    spansh.resolve_system_names(sorted(ids))
+                    coords = {i: spansh.known_coords(i) for i in ids
+                              if spansh.known_coords(i)}
+                if ref:
+                    ref_xyz = bridging._xyz(spansh.find_system(ref))
+            except Exception:   # noqa: BLE001 - positions are only for the map
+                pass
+            q.put(("positions", generation, coords, ref_xyz))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_positions(self, generation, coords: dict[int, list[float]],
+                         ref_xyz: list[float] | None) -> None:
+        if generation != (self.searched_at, self.result_mode):
+            return   # other results are shown now
+        for plan in self.plans.values():
+            if plan.status != "ok":
+                continue
+            for b in plan.bridges:
+                if b.x is None and b.id64 in coords:
+                    b.x, b.y, b.z = coords[b.id64]
+            if plan.anchor_xyz is None and plan.anchor_id64 in coords:
+                plan.anchor_xyz = list(coords[plan.anchor_id64])
+        for iid, hit in self.hits.items():
+            if bridging._xyz(hit) is None and int(iid) in coords:
+                hit["x"], hit["y"], hit["z"] = coords[int(iid)]
+        if ref_xyz and self.query is not None:
+            self.query["ref_xyz"] = ref_xyz
+        self._schedule_save()
+        self._map_changed()
+
+    def _map_select(self, iid: str, add: bool) -> None:
+        if not self.tree.exists(iid):
+            return
+        if add:
+            self.tree.selection_toggle(iid)
+        else:
+            self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+
+    def _map_data(self) -> mapview.MapData:
+        """What the map draws: the rows the table shows, in their colours,
+        their planned routes and the system the search started from."""
+        data = mapview.MapData(generation=(self.searched_at, self.result_mode))
+        for iid in self.tree.get_children():
+            s = self.results.get(iid)
+            if s is None:
+                continue
+            xyz = bridging._xyz(self.hits.get(iid) or {})
+            if xyz is None:
+                data.missing_points += 1
+                continue
+            tags = self.tree.item(iid, "tags")
+            style = next((t for t in ("flagged", "dim", "race", "top") if t in tags),
+                         "normal")
+            data.points.append(mapview.MapPoint(
+                iid, s.name, tuple(xyz), style, s.score,
+                WATCH_MARK if iid in self.watch["systems"] else ""))
+            plan = self.plans.get(iid)
+            if plan is None or plan.status != "ok":
+                continue
+            stops = [mapview.Stop(plan.anchor_name or "nearest inhabited system",
+                                  tuple(plan.anchor_xyz) if plan.anchor_xyz else None,
+                                  "start", pretend=plan.anchor_pretend)]
+            for b in plan.bridges:
+                stops.append(mapview.Stop(
+                    b.name, (b.x, b.y, b.z) if b.x is not None else None, "bridge",
+                    score=b.score))
+            stops.append(mapview.Stop(s.name, tuple(xyz), "target"))
+            data.missing_stops += sum(1 for st in stops if st.xyz is None)
+            data.routes[iid] = stops
+        data.selected = [i for i in self.tree.selection() if i in self.results]
+        if data.missing_points or data.missing_stops or (
+                self.result_mode != MODE_TARGET and self.query
+                and not self.query.get("ref_xyz")):
+            self._fetch_missing_positions()
+        query = self.query or {}
+        anchor = self._anchor()
+        if anchor and bridging._xyz(anchor):
+            data.reference = mapview.Stop(anchor.get("name", ""),
+                                          tuple(bridging._xyz(anchor)), "start",
+                                          pretend=True)
+        elif query.get("ref_xyz") and self.result_mode != MODE_TARGET:
+            data.reference = mapview.Stop(query.get("reference", ""),
+                                          tuple(query["ref_xyz"]), "start")
+        if data.selected:
+            plan = self.plans.get(data.selected[0])
+            if plan is not None and plan.status == "ok":
+                data.competitors = list(plan.competitors)
+        return data
 
     def _mark_watch_seen(self) -> None:
         win = self._watch_win
