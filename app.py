@@ -29,6 +29,7 @@ import requests
 
 import about
 import bridging
+import buildplan
 import dumpcache
 import eta
 import export
@@ -2180,7 +2181,6 @@ class App(tk.Tk):
                                edge_warn=on_edge(plan.final_hop_ly)))
         self.route_view.show(nodes)
 
-        self._write(plan.message + "\n", "muted")
         if any(nd.edge_warn for nd in nodes):
             self._write(f"⚠ A hop of {EDGE_HOP_LY}+ LY sits right on the claim limit; "
                     "confirm the green sphere covers it in-game.\n", "warn")
@@ -2216,6 +2216,15 @@ class App(tk.Tk):
         self._write(s.name, "bold")
         self._copy_button(s.name, "target system")
         self._write(f"  {plan.final_hop_ly:.1f} LY hop\n", "muted")
+        self._build_plan(plan)
+
+    def _build_plan(self, plan: bridging.BridgePlan) -> None:
+        """What the chain takes to build, and the rules that catch people out."""
+        self._write("BUILD PLAN\n", "section")
+        self._write(buildplan.totals(plan.count) + "\n", "bold")
+        self._write(buildplan.per_outpost() + "\n", "muted")
+        for rule in buildplan.checklist():
+            self._write("• " + rule + "\n", "muted", "indent")
 
     # --------------------------------------------------------------- actions --
     def _copy(self, text: str, what: str) -> None:

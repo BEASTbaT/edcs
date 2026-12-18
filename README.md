@@ -199,6 +199,10 @@ what Raven will show and why.
   bridge, to the target. Click any system in it to copy its name.
 - **A Copy button for every step** in the route, plus one that copies the
   whole route in order. Paste names straight into the galaxy map.
+- **A build plan** under each route: how many bridge outposts it takes, how
+  much cargo and roughly what the claims cost, plus the rules that catch
+  people out along the way (the beacon's 24 hours, the build limit of about
+  4 weeks, keeping the next claim for your squadron, medium pads only).
 - **One-click links** to the system on Spansh, Raven Colonial, Inara and EDSM,
   and to Spansh's own bridge plotter as a second opinion.
 - **A full score breakdown** showing exactly why a system ranked where it did.

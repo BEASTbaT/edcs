@@ -38,11 +38,12 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, Collection
 
+import buildplan
 import scoring
 import spansh
 
 HOP_LY = spansh.CLAIM_RANGE_LY
-OUTPOST_TONNES = 21835     # an outpost primary port's cargo (Dubior's guide)
+OUTPOST_TONNES = buildplan.OUTPOST_TONNES
 BEAM = 3                   # candidates tried per step before backtracking
 MAX_QUERIES = 40           # Spansh neighbour searches per route, at most
 _EPS = 1e-6
@@ -322,6 +323,7 @@ def plan_route(
     elif resolve_names and plan.anchor_id64:
         plan.anchor_name = resolve_names([plan.anchor_id64]).get(plan.anchor_id64, "")
     plan.message = (f"{plan.count} bridge outpost{'s' if plan.count != 1 else ''}: "
-                    f"{plan.count * OUTPOST_TONNES:,} t of cargo, one fleet-carrier "
-                    "load each, built one after another (4-week limit each).")
+                    f"{plan.count * OUTPOST_TONNES:,} t of cargo and about "
+                    f"{buildplan.credits(plan.count * buildplan.CLAIM_FEE_CR)} in "
+                    "claim fees, built one after another.")
     return plan
