@@ -203,7 +203,9 @@ what Raven will show and why.
   much cargo and roughly what the claims cost, plus the rules that catch
   people out along the way (the beacon's 24 hours, the build limit of about
   4 weeks, keeping the next claim for your squadron, medium pads only).
-- **A map** (the blue **Map** button above the claim route) shows your results from above,
+  It starts closed: click **▸ BUILD PLAN** to open it, and it stays open
+  for the next system you look at.
+- **A map** (the orange **Map** button above the claim route) shows your results from above,
   coloured like the table, with the selected system's route drawn from start
   to target (Ctrl-click a few systems to compare their routes). Each hop is labelled with its real
   distance and each stop with how far above or below your reference system

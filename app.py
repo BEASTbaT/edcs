@@ -116,6 +116,7 @@ class App(tk.Tk):
         self.hits: dict[str, dict] = {}                     # raw search hits by iid
         self.plans: dict[str, bridging.BridgePlan] = {}     # bridge mode routes
         self.planning: set[str] = set()                     # iids being planned now
+        self._plan_open = False   # BUILD PLAN in the details: closed until opened
         self.result_mode = MODE_DIRECT                      # mode of the shown results
         self.result_max_bridges = 0
         self.result_purpose = purposes.NONE_KEY
@@ -548,8 +549,8 @@ class App(tk.Tk):
         # leaves the detail text the full width.
         actions = ttk.Frame(head, style="Card.TFrame")
         actions.pack(side="right")
-        # Blue: stands out without competing with orange (Search, alerts).
-        ttk.Button(actions, text="Map", style="SmallInfo.TButton",
+        # Orange so it stands out.
+        ttk.Button(actions, text="Map", style="SmallAccent.TButton",
                    command=self.show_map).pack(side="left", padx=(0, 4))
         for group, buttons in (
             ("COPY", (("Name", self._copy_name),
@@ -595,6 +596,12 @@ class App(tk.Tk):
         t.tag_configure("section", font=self.fonts.heading, foreground=theme.FAINT,
                         spacing1=10, spacing3=3)
         t.tag_configure("score", font=self.fonts.big, foreground=theme.ACCENT)
+        # BUILD PLAN opens and closes on a click on its heading.
+        t.tag_configure("plan_head", foreground=theme.INFO)
+        t.tag_configure("plan_body", elide=True)
+        t.tag_bind("plan_head", "<Button-1>", lambda _e: self._toggle_build_plan())
+        t.tag_bind("plan_head", "<Enter>", lambda _e: t.configure(cursor="hand2"))
+        t.tag_bind("plan_head", "<Leave>", lambda _e: t.configure(cursor=""))
         t.tag_configure("flag", font=self.fonts.big, foreground=theme.BAD)
         t.tag_configure("bold", font=self.fonts.bold)
         t.tag_configure("mono", font=self.fonts.mono)
@@ -2368,11 +2375,27 @@ class App(tk.Tk):
 
     def _build_plan(self, plan: bridging.BridgePlan) -> None:
         """What the chain takes to build, and the rules that catch people out."""
-        self._write("BUILD PLAN\n", "section")
-        self._write(buildplan.totals(plan.count) + "\n", "bold")
-        self._write(buildplan.per_outpost() + "\n", "muted")
+        self._write(self._plan_arrow(), "section", "plan_head", "plan_arrow")
+        self._write(" BUILD PLAN\n", "section", "plan_head")
+        self._write(buildplan.totals(plan.count) + "\n", "bold", "plan_body")
+        self._write(buildplan.per_outpost() + "\n", "muted", "plan_body")
         for rule in buildplan.checklist():
-            self._write("• " + rule + "\n", "muted", "indent")
+            self._write("• " + rule + "\n", "muted", "indent", "plan_body")
+
+    def _plan_arrow(self) -> str:
+        return "▾" if self._plan_open else "▸"
+
+    def _toggle_build_plan(self) -> None:
+        """Open or close BUILD PLAN; stays that way for the next system."""
+        self._plan_open = not self._plan_open
+        t = self.detail_text
+        t.tag_configure("plan_body", elide=not self._plan_open)
+        found = t.tag_ranges("plan_arrow")
+        if found:
+            t.configure(state="normal")
+            t.delete(found[0], found[1])
+            t.insert(found[0], self._plan_arrow(), ("section", "plan_head", "plan_arrow"))
+            t.configure(state="disabled")
 
     # --------------------------------------------------------------- actions --
     def _copy(self, text: str, what: str) -> None:

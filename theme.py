@@ -127,11 +127,6 @@ def apply(root: tk.Tk) -> Fonts:
                  font=fonts.small, padding=(9, 3))
     st.map("SmallAccent.TButton",
            background=[("pressed", ACCENT), ("active", ACCENT_HOVER)])
-    # The Map button: blue so it stands out without looking like a primary action.
-    st.configure("SmallInfo.TButton", background=INFO, foreground=ON_ACCENT,
-                 bordercolor=INFO, lightcolor=INFO, darkcolor=INFO,
-                 font=fonts.small, padding=(14, 3))
-    st.map("SmallInfo.TButton", background=[("pressed", INFO), ("active", "#7cc6ff")])
     st.configure("Copy.TButton", font=fonts.small, padding=(6, 0), background=SURFACE,
                  lightcolor=SURFACE, darkcolor=SURFACE, foreground=MUTED)
     st.map("Copy.TButton", foreground=[("active", ACCENT)])
