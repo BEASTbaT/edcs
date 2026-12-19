@@ -276,7 +276,7 @@ class MapWindow(tk.Toplevel):
                           ("Fit results", self.fit_results)):
             ttk.Button(top, text=text, style="Small.TButton", width=0,
                        command=cmd).pack(side="right", padx=2)
-        self.mode_btn = ttk.Button(top, text="3D view", style="Small.TButton", width=0,
+        self.mode_btn = ttk.Button(top, text="3D view", style="SmallInfo.TButton", width=0,
                                    command=self.toggle_3d)
         self.mode_btn.pack(side="right", padx=(2, 12))
         self.caption_var = tk.StringVar(value=CAPTION)
