@@ -20,7 +20,8 @@ MUTED = "#8a92a0"
 FAINT = "#5c6370"
 ACCENT = "#ff8a1f"      # orange
 ACCENT_HOVER = "#ffa24d"
-ACCENT_DIM = "#5c3510"  # selected row
+ACCENT_DIM = "#5c3510"  # menu highlight, text selection
+SELECT_ROW = "#2a3d57"  # selected table row: blue, apart from the orange of top 3
 ON_ACCENT = "#141414"
 GOOD = "#4cc38a"
 WARN = "#f2c14e"
@@ -126,6 +127,11 @@ def apply(root: tk.Tk) -> Fonts:
                  font=fonts.small, padding=(9, 3))
     st.map("SmallAccent.TButton",
            background=[("pressed", ACCENT), ("active", ACCENT_HOVER)])
+    # The Map button: blue so it stands out without looking like a primary action.
+    st.configure("SmallInfo.TButton", background=INFO, foreground=ON_ACCENT,
+                 bordercolor=INFO, lightcolor=INFO, darkcolor=INFO,
+                 font=fonts.small, padding=(14, 3))
+    st.map("SmallInfo.TButton", background=[("pressed", INFO), ("active", "#7cc6ff")])
     st.configure("Copy.TButton", font=fonts.small, padding=(6, 0), background=SURFACE,
                  lightcolor=SURFACE, darkcolor=SURFACE, foreground=MUTED)
     st.map("Copy.TButton", foreground=[("active", ACCENT)])
@@ -181,8 +187,8 @@ def apply(root: tk.Tk) -> Fonts:
                  foreground=TEXT, bordercolor=BORDER, lightcolor=SURFACE,
                  darkcolor=SURFACE, rowheight=linespace + 10)
     st.map("Treeview",
-           background=[("selected", ACCENT_DIM)],
-           foreground=[("selected", "#ffd9b3")])
+           background=[("selected", SELECT_ROW)],
+           foreground=[("selected", "#e6f0ff")])
     st.configure("Treeview.Heading", background=SURFACE_2, foreground=MUTED,
                  font=fonts.heading, bordercolor=BORDER, lightcolor=SURFACE_2,
                  darkcolor=SURFACE_2, relief="flat", padding=(6, 6))

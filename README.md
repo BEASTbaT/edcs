@@ -74,7 +74,7 @@ the full breakdown and a live check of its claim status. If it's more than
 15 LY from inhabited space, a bridge route is planned to it straight away.
 
 Any system in your results can be looked at this way too: select it and
-press **Targeted search**. **Back to results** returns you to the list you
+choose **Targeted search** from **More** or the row's right-click menu. **Back to results** returns you to the list you
 came from.
 
 ### Treat as colonised
@@ -203,7 +203,7 @@ what Raven will show and why.
   much cargo and roughly what the claims cost, plus the rules that catch
   people out along the way (the beacon's 24 hours, the build limit of about
   4 weeks, keeping the next claim for your squadron, medium pads only).
-- **A map** (the **Map** button at the top) shows your results from above,
+- **A map** (the blue **Map** button above the claim route) shows your results from above,
   coloured like the table, with the selected system's route drawn from start
   to target (Ctrl-click a few systems to compare their routes). Each hop is labelled with its real
   distance and each stop with how far above or below your reference system
@@ -230,8 +230,10 @@ what Raven will show and why.
   its own Flag button: flag one the game refused and the route is re-planned
   around it. The flagged system stays listed under **Avoided** in that route
   with an Unflag button, so a flag set by mistake is easy to undo, and the
-  route is planned again with it back in play. **Unflag** removes a flag. Flags are stored only on your
+  route is planned again with it back in play. The same button reads **Unflag** when the selected systems are already flagged. Flags are stored only on your
   computer and aren't shared with anyone.
+- Right-click a row for every action on it. **Columns** hides the table columns you don't
+  use, and EDCS remembers the choice.
 - **A ⚠ before the name** means [Raven Colonial](https://ravencolonial.com)
   shows someone at work there: a published system nickname, a CMDR assigned
   as architect, or structures built or under construction. Select the
@@ -245,7 +247,7 @@ what Raven will show and why.
 Spansh's search can run about an hour behind its live data. Once a search
 finishes, EDCS re-checks the top 30 results live, plus every bridge in the
 planned routes. To check any other system, select it (Ctrl or Shift-click
-for several) and press **Refresh live**, or F5. That fetches the latest
+for several) and choose **Refresh live** from **More** or the right-click menu, or press F5. That fetches the latest
 data, re-scores the system and re-checks its route. Anything claimed in the meantime is greyed out and labelled
 with the reason. If a bridge was just taken, the route is re-planned around
 it. The detail panel tells you whether a system was re-checked and when
@@ -295,7 +297,7 @@ again any time from **Saved**. Reopened results are re-checked for new
 claims straight away, since they may be days old.
 
 ### Share your results
-**Copy rows** puts the selected systems on the clipboard, one per paragraph
+**Copy rows** (under **More**, or right-click) puts the selected systems on the clipboard, one per paragraph
 with every column that has a value, ready to paste into Discord or a
 squadron chat. Ctrl+A selects them all, and Ctrl+C does the same as Copy rows
 when several are selected (with one selected, it copies just the name, for

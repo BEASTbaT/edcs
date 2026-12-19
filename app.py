@@ -89,6 +89,8 @@ COLUMNS = {
     "route": ("BRIDGE ROUTE", 260, "w"),
 }
 BRIDGE_ONLY_COLUMNS = ("bridges", "route")
+ALWAYS_SHOWN_COLUMNS = ("score", "name")
+FLAG_LABEL = "⚑ Unavailable"
 TIP_COLUMNS = ("name", "fit", "rings", "hv", "anomaly", "star", "claim", "route")
 PURPOSE_ONLY_COLUMNS = ("meta", "fit")
 TARGET_HIDDEN_COLUMNS = ("distance",)   # distance from itself is always 0
@@ -157,6 +159,7 @@ class App(tk.Tk):
         self._raven_after: str | None = None  # pending select-and-wait Raven check
         self._raven_pending: set[int] = set() # systems queued for a Raven check
 
+        self.prefs = state.load_prefs()
         self._build_header()
         self._build_controls()
         self._build_body()
@@ -180,7 +183,6 @@ class App(tk.Tk):
         self.after(150, self._restore_last_session)
         self.after(2500, self._startup_watch_check)
         updater.cleanup_previous()
-        self.prefs = state.load_prefs()
         if self.prefs["check_updates"]:
             threading.Thread(target=self._check_for_update, daemon=True).start()
         self._whats_new_check()
@@ -234,9 +236,6 @@ class App(tk.Tk):
         self.watch_btn = ttk.Button(hdr, text="★ Watchlist", style="Small.TButton",
                                     command=self.show_watchlist)
         self.watch_btn.pack(side="right", anchor="s", padx=(0, 6), pady=(0, 2))
-        ttk.Button(hdr, text="Map", style="Small.TButton",
-                   command=self.show_map).pack(side="right", anchor="s", padx=(0, 6),
-                                               pady=(0, 2))
         # Shown only when a newer release exists.
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
@@ -368,11 +367,15 @@ class App(tk.Tk):
         # Wrap to the space the label actually gets, not the whole row.
         blurb.bind("<Configure>", lambda e: blurb.configure(wraplength=max(e.width - 4, 150)))
 
+        # The mode explanation sits behind one line: useful the first time,
+        # clutter after that.
         self.hint_var = tk.StringVar()
         hint = ttk.Label(card, textvariable=self.hint_var, style="CardMuted.TLabel",
                          justify="left")
-        hint.pack(fill="x", pady=(10, 0))
         card.bind("<Configure>", lambda e: hint.configure(wraplength=max(e.width - 30, 300)))
+        self._hint_toggle = self._toggle_link(card, "About this mode", hint,
+                                              dict(fill="x", pady=(2, 0)))
+        self._hint_toggle.pack(anchor="w", pady=(8, 0))
 
         self.bind("<Escape>", lambda _e: self.cancel_search() if self._busy() else None)
 
@@ -396,20 +399,41 @@ class App(tk.Tk):
         self.saves_btn.pack(side="left", padx=2)
         ttk.Button(top, text="Export CSV", style="Small.TButton",
                    command=self._export_csv).pack(side="left", padx=2)
+        cols = ttk.Menubutton(top, text="Columns", style="Small.TMenubutton")
+        self._columns_menu = self._new_menu(cols)
+        self._column_vars: dict[str, tk.BooleanVar] = {}
+        hidden = set(self.prefs.get("hidden_columns") or [])
+        for key, (title, _w, _a) in COLUMNS.items():
+            if key in ALWAYS_SHOWN_COLUMNS:
+                continue
+            var = self._column_vars[key] = tk.BooleanVar(value=key not in hidden)
+            self._columns_menu.add_checkbutton(label=title.title(), variable=var,
+                                               command=self._on_columns_change)
+        cols["menu"] = self._columns_menu
+        cols.pack(side="left", padx=2)
 
         # Actions on the selected row(s).
         acts = ttk.Frame(top, style="Card.TFrame")
         acts.pack(side="left", padx=(16, 0))
         ttk.Label(acts, text="SELECTED", style="Section.TLabel").pack(side="left", padx=(0, 6))
-        for text, cmd in (("Copy rows", self._copy_rows),
-                          ("Targeted search", self.target_selected),
-                          ("Refresh live", self.refresh_selected),
-                          ("Plan bridge", self.plan_selected),
-                          ("★ Watch", self.watch_selected),
-                          ("⚑ Unavailable", self.flag_selected),
-                          ("Unflag", self.unflag_selected)):
+        for text, cmd in (("Plan bridge", self.plan_selected),
+                          ("★ Watch", self.watch_selected)):
             ttk.Button(acts, text=text, style="Small.TButton",
                        command=cmd).pack(side="left", padx=2)
+        # One button for both: it reads Unflag when every selected row is flagged.
+        self.flag_btn = ttk.Button(acts, text=FLAG_LABEL, style="Small.TButton",
+                                   command=self._toggle_flag)
+        self.flag_btn.pack(side="left", padx=2)
+        more = ttk.Menubutton(acts, text="More", style="Small.TMenubutton")
+        self._more_menu = self._new_menu(more)
+        for text, cmd in (("Copy rows", self._copy_rows),
+                          ("Targeted search", self.target_selected),
+                          ("Refresh live", self.refresh_selected)):
+            self._more_menu.add_command(label=text, command=cmd)
+        more["menu"] = self._more_menu
+        more.pack(side="left", padx=2)
+        # Right-click on a row: every row action in one place.
+        self._row_menu = self._new_menu(self)
         self._acts = acts
         # The summary gets a line of its own under the buttons: next to them
         # it was cut off once the row actions filled the bar. It wraps rather
@@ -460,7 +484,8 @@ class App(tk.Tk):
                                           foreground=theme.INFO, background=theme.SURFACE,
                                           font=self.fonts.small)
         notes = ttk.Frame(legend, style="Card.TFrame")
-        notes.pack(fill="x", pady=(2, 0))
+        self._toggle_link(colours, "Symbols", notes,
+                          dict(fill="x", pady=(2, 0))).pack(side="right")
         for text, font in (
                 ("⚠ Raven Colonial shows a nickname, architect or structures: "
                  "a hint, not a claim", self.fonts.small),
@@ -500,6 +525,7 @@ class App(tk.Tk):
         self.tree.tag_configure("flagged", foreground=theme.BAD)
 
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Button-3>", self._on_row_menu)
         self.tree.bind("<Double-1>", lambda _e: self._open_link("spansh"))
         self.tree.bind("<Control-c>", lambda _e: self._copy_selection())
         self.tree.bind("<Control-a>", self._select_all_rows)
@@ -522,20 +548,28 @@ class App(tk.Tk):
         # leaves the detail text the full width.
         actions = ttk.Frame(head, style="Card.TFrame")
         actions.pack(side="right")
+        # Blue: stands out without competing with orange (Search, alerts).
+        ttk.Button(actions, text="Map", style="SmallInfo.TButton",
+                   command=self.show_map).pack(side="left", padx=(0, 4))
         for group, buttons in (
             ("COPY", (("Name", self._copy_name),
                       ("Whole route", self._copy_route))),
-            ("OPEN", (("Spansh", lambda: self._open_link("spansh")),
-                      ("Bridge plotter", self._open_bridge_plotter),
-                      ("Raven", lambda: self._open_link("raven")),
-                      ("Inara", lambda: self._open_link("inara")),
-                      ("EDSM", lambda: self._open_link("edsm")))),
+            ("OPEN", (("Spansh", lambda: self._open_link("spansh")),)),
         ):
             ttk.Label(actions, text=group, style="Section.TLabel").pack(side="left",
                                                                          padx=(14, 6))
             for text, cmd in buttons:
                 ttk.Button(actions, text=text, style="Small.TButton",
                            command=cmd).pack(side="left", padx=2)
+        sites = ttk.Menubutton(actions, text="More sites", style="Small.TMenubutton")
+        menu = self._new_menu(sites)
+        for text, cmd in (("Bridge plotter", self._open_bridge_plotter),
+                          ("Raven Colonial", lambda: self._open_link("raven")),
+                          ("Inara", lambda: self._open_link("inara")),
+                          ("EDSM", lambda: self._open_link("edsm"))):
+            menu.add_command(label=text, command=cmd)
+        sites["menu"] = menu
+        sites.pack(side="left", padx=2)
 
         self.route_view = RouteView(details, self.fonts,
                                     on_click=lambda name: self._copy(name, "system"))
@@ -678,6 +712,67 @@ class App(tk.Tk):
             var.set(False)
         self._on_picks_change()
 
+    def _on_columns_change(self) -> None:
+        self.prefs["hidden_columns"] = [k for k, v in self._column_vars.items() if not v.get()]
+        try:
+            state.save_prefs(self.prefs)
+        except OSError:
+            pass
+        self._apply_columns(*self._columns_for)
+
+    def _new_menu(self, parent) -> tk.Menu:
+        return tk.Menu(parent, tearoff=False, background=theme.SURFACE_2,
+                       foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                       activeforeground="#ffd9b3", selectcolor=theme.ACCENT, borderwidth=0)
+
+    def _toggle_link(self, parent, text: str, target, pack: dict) -> tk.Label:
+        """A small 'ⓘ text' link that shows or hides ``target``."""
+        link = tk.Label(parent, text=f"ⓘ {text}", foreground=theme.INFO,
+                        background=theme.SURFACE, font=self.fonts.small, cursor="hand2")
+
+        def toggle(_e=None) -> None:
+            if target.winfo_manager():
+                target.pack_forget()
+                link.configure(text=f"ⓘ {text}")
+            else:
+                target.pack(**pack)
+                link.configure(text=f"ⓘ Hide {text[0].lower() + text[1:]}")
+        link.bind("<Button-1>", toggle)
+        return link
+
+    def _all_flagged(self) -> bool:
+        iids = [i for i in self.tree.selection() if i in self.results]
+        return bool(iids) and all(self._is_flagged(self.results[i].id64) for i in iids)
+
+    def _update_flag_btn(self) -> None:
+        self.flag_btn.configure(text="Unflag" if self._all_flagged() else FLAG_LABEL)
+
+    def _toggle_flag(self) -> None:
+        self._set_flags(flag=not self._all_flagged())
+
+    def _on_row_menu(self, event) -> None:
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        if row not in self.tree.selection():
+            self.tree.selection_set(row)
+            self.tree.focus(row)
+        m = self._row_menu
+        m.delete(0, "end")
+        for text, cmd in (("Plan bridge", self.plan_selected),
+                          ("★ Watch", self.watch_selected),
+                          ("Unflag" if self._all_flagged() else FLAG_LABEL, self._toggle_flag),
+                          None,
+                          ("Copy rows", self._copy_rows),
+                          ("Targeted search", self.target_selected),
+                          ("Refresh live", self.refresh_selected)):
+            if text is None:
+                m.add_separator()
+            else:
+                m.add_command(label=text[0], command=text[1])
+        m.tk_popup(event.x_root, event.y_root)
+        m.grab_release()
+
     def _apply_columns(self, mode: str, purpose: str) -> None:
         hidden = set()
         if mode == MODE_DIRECT:
@@ -686,6 +781,8 @@ class App(tk.Tk):
             hidden |= set(TARGET_HIDDEN_COLUMNS)
         if purpose == purposes.NONE_KEY:
             hidden |= set(PURPOSE_ONLY_COLUMNS)
+        hidden |= set(self.prefs.get("hidden_columns") or [])
+        self._columns_for = (mode, purpose)
         self.tree["displaycolumns"] = [c for c in COLUMNS if c not in hidden]
         self.tree.heading("claim", text="NEAREST POPULATED (LY)" if mode != MODE_DIRECT
                           else COLUMNS["claim"][0])
@@ -1892,6 +1989,7 @@ class App(tk.Tk):
         return self.results.get(iid) if iid else None
 
     def _on_select(self, _event=None) -> None:
+        self._update_flag_btn()
         iid = self._selected_iid()
         if (iid and len(self.tree.selection()) == 1
                 and self.result_mode == MODE_BRIDGE and iid not in self.plans
@@ -2930,6 +3028,7 @@ class App(tk.Tk):
         self._resort()
         self._update_summary()
         self._show_detail(self._selected())
+        self._update_flag_btn()
 
     def _flagged_ids(self) -> frozenset[int]:
         """Flagged systems as id64s, for the bridge planner (worker threads)."""
