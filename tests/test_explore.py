@@ -25,8 +25,36 @@ class SizeCodeTest(unittest.TestCase):
         hit = {"name": "Synuefe ZY-Z c16-8", "distance": 24.83,
                "updated_at": "2019-07-12T08:16:16Z"}
         self.assertEqual(explore.row_values(hit),
-                         ["Synuefe ZY-Z c16-8", "24.8", "c", "2019-07-12"])
-        self.assertEqual(explore.row_values({"name": "Sol"}), ["Sol", "0.0", "—", "—"])
+                         ["Synuefe ZY-Z c16-8", "24.8", "c", "2019-07-12", ""])
+        self.assertEqual(explore.row_values({"name": "Sol"}, explore.NOTE_VISITED),
+                         ["Sol", "0.0", "—", "—", "Visited"])
+
+
+class TripOrderTest(unittest.TestCase):
+    def test_line_is_flown_in_order(self):
+        stops = [("c", (30, 0, 0)), ("a", (10, 0, 0)), ("d", (40, 0, 0)), ("b", (20, 0, 0))]
+        order, total = explore.trip_order((0, 0, 0), stops)
+        self.assertEqual(order, ["a", "b", "c", "d"])
+        self.assertAlmostEqual(total, 40.0)
+
+    def test_two_opt_untangles_nearest_neighbour(self):
+        # Nearest neighbour goes to a first, then has to double back for b
+        # and on to c; 2-opt finds the shorter b, a, c (or similar).
+        stops = [("a", (1, 0, 0)), ("b", (-2, 0, 0)), ("c", (10, 0, 0))]
+        order, total = explore.trip_order((0, 0, 0), stops)
+        nn_total = 1 + 3 + 12
+        self.assertLess(total, nn_total)
+        self.assertEqual(sorted(order), ["a", "b", "c"])
+        self.assertAlmostEqual(total, 2 + 3 + 9)
+
+    def test_every_stop_once(self):
+        stops = [(str(i), ((i * 37) % 11, (i * 13) % 7, i % 5)) for i in range(60)]
+        order, total = explore.trip_order((0, 0, 0), stops)
+        self.assertEqual(sorted(order), sorted(k for k, _ in stops))
+        self.assertGreater(total, 0)
+
+    def test_empty(self):
+        self.assertEqual(explore.trip_order((0, 0, 0), []), ([], 0.0))
 
 
 class UnreportedSearchTest(unittest.TestCase):
@@ -64,6 +92,19 @@ class UnreportedSearchTest(unittest.TestCase):
         self.assertEqual(seen, [0, 1])
         self.assertEqual(len(hits), 120)
         self.assertTrue(all(not h["bodies"] for h in hits))
+
+    def test_test_entry_is_dropped(self):
+        page = ([{"id64": 7780433924818, "name": "Test", "bodies": None, "body_count": None},
+                 {"id64": 2, "name": "Synuefe ZY-Z c16-8", "bodies": []}], 2)
+        real = spansh._search_page
+        spansh._search_page = lambda payload: page
+        try:
+            hits = spansh.search_unreported("Col 285 Sector SQ-N a36-0", 100, 50)
+        finally:
+            spansh._search_page = real
+        self.assertEqual([h["name"] for h in hits], ["Synuefe ZY-Z c16-8"])
+        self.assertTrue(spansh.is_test_entry({"name": " test "}))
+        self.assertFalse(spansh.is_test_entry({"name": "Testa"}))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ Only data EDCS already has is drawn: no requests are made for the map.
 from __future__ import annotations
 
 import math
+import os
+import time
 import tkinter as tk
 from dataclasses import dataclass, field
 from tkinter import ttk
@@ -22,6 +24,16 @@ from typing import Callable, Iterable, Sequence
 
 import sky
 import theme
+
+# Redraws are paced to at most about 125 a second (high refresh screens
+# included). A gaming mouse reports up to 1000 moves a second, and redrawing
+# only once they paused (after_idle) let frames bunch up and stutter.
+FRAME_MS = 8
+# Turning the 3D view keeps the system names on screen up to this many systems.
+TURN_LABELS_UP_TO = 100
+# EDCS_MAP_STATS=1 prints frames a second while the map moves, for checking
+# smoothness on a given PC.
+STATS = bool(os.environ.get("EDCS_MAP_STATS"))
 
 CLAIM_LY = 15.0
 EDGE_HOP_LY = 14.9          # same as the route strip: worth checking in-game
@@ -36,6 +48,14 @@ CAPTION_TAIL = ("Only your results and their routes are drawn, not the rest of i
                 "space or other players' colonies, and nearby claims are only what "
                 "Spansh has seen. Lines are claim chains, not flight paths. Check claims "
                 "in the game's Colonisation map before you commit.")
+EXPLORE_TAIL = ("Only the unreported systems in your list are drawn. Someone may still "
+                "have been there without reporting it, so check the galaxy map before "
+                "you go.")
+EXPLORE_CAPTION = ("Unreported systems seen from above, the galactic core toward the top. "
+                   + EXPLORE_TAIL)
+EXPLORE_CAPTION_3D = ("Unreported systems in 3D. The grid is level with the reference "
+                      "system, and a thin line drops from each system to it, so you can see "
+                      "what sits above or below. " + EXPLORE_TAIL)
 CAPTION = "Your results seen from above, the galactic core toward the top. " + CAPTION_TAIL
 CAPTION_3D = ("Your results in 3D. The grid is level with the reference system, and a "
               "thin line drops from each system to it, so you can see what sits above "
@@ -243,9 +263,13 @@ class MapWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, fonts: theme.Fonts,
                  on_select: Callable[[str, bool], None],
                  on_copy: Callable[[str], None],
-                 actions: list[tuple[str, Callable[[], None]]]) -> None:
+                 actions: list[tuple[str, Callable[[], None]]],
+                 explore: bool = False) -> None:
         super().__init__(parent)
-        self.title("Map")
+        # explore: the Exploration page's unreported systems, with no routes,
+        # claim colours or 15 LY rings.
+        self.explore = explore
+        self.title("Map · Unreported systems" if explore else "Map")
         self.configure(bg=theme.BG)
         self.geometry("1050x760")
         self.minsize(640, 480)
@@ -266,20 +290,26 @@ class MapWindow(tk.Toplevel):
         self._dragged = False
         self._turning = False       # a drag is turning the 3D view (keep redraws light)
         self._pending = False
+        self._last_frame = 0.0
+        self._hover_at: tuple[int, int] | None = None   # pointer, for the next hover check
+        self._stats = {"t": time.perf_counter(), "frames": 0, "ms": 0.0, "events": 0}
 
         card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
         card.pack(fill="both", expand=True, padx=12, pady=12)
         top = ttk.Frame(card, style="Card.TFrame")
         top.pack(fill="x")
         ttk.Label(top, text="MAP", style="Section.TLabel").pack(side="left")
-        for text, cmd in (("Close", self.destroy), ("Fit route", self.fit_route),
-                          ("Fit results", self.fit_results)):
+        buttons = [("Close", self.destroy), ("Fit route", self.fit_route),
+                   ("Fit results", self.fit_results)]
+        if explore:
+            buttons = [("Close", self.destroy), ("Fit all", self.fit_results)]
+        for text, cmd in buttons:
             ttk.Button(top, text=text, style="Small.TButton", width=0,
                        command=cmd).pack(side="right", padx=2)
         self.mode_btn = ttk.Button(top, text="3D view", style="SmallAccent.TButton", width=0,
                                    command=self.toggle_3d)
         self.mode_btn.pack(side="right", padx=(2, 12))
-        self.caption_var = tk.StringVar(value=CAPTION)
+        self.caption_var = tk.StringVar(value=self._caption())
         caption = ttk.Label(card, textvariable=self.caption_var, style="CardMuted.TLabel",
                             wraplength=980, justify="left")
         caption.pack(fill="x", pady=(6, 6))
@@ -293,7 +323,7 @@ class MapWindow(tk.Toplevel):
                                 highlightthickness=0, borderwidth=0)
         self.legend.pack(fill="x", pady=(6, 0))
         self.legend.bind("<Configure>", lambda e: self._draw_legend(e.width))
-        self.status_var = tk.StringVar(value=HELP)
+        self.status_var = tk.StringVar(value=self._help())
         ttk.Label(card, textvariable=self.status_var, style="CardMuted.TLabel").pack(
             fill="x", pady=(4, 0))
 
@@ -387,6 +417,8 @@ class MapWindow(tk.Toplevel):
         return True
 
     def fit_route(self) -> None:
+        if self.explore:   # no routes on the exploration map
+            return
         self._auto = False
         if not self._fit_route_quiet():
             self.status_var.set("Select a target with a planned route to fit it.")
@@ -399,7 +431,7 @@ class MapWindow(tk.Toplevel):
         else:
             v.yaw, v.pitch = 0.0, TOP_PITCH
             self.mode_btn.configure(text="3D view")
-        self.caption_var.set(CAPTION if v.flat else CAPTION_3D)
+        self.caption_var.set(self._caption())
         if self._auto:
             self._fit_all()     # otherwise the map turns about the spot in view
         self._draw_legend()
@@ -425,7 +457,8 @@ class MapWindow(tk.Toplevel):
     def _schedule(self) -> None:
         if not self._pending:
             self._pending = True
-            self.after_idle(self._redraw)
+            since = (time.perf_counter() - self._last_frame) * 1000
+            self.after(max(1, int(FRAME_MS - since)), self._redraw)
 
     def _on_configure(self, e) -> None:
         self.view.w, self.view.h = max(e.width, 10), max(e.height, 10)
@@ -448,6 +481,29 @@ class MapWindow(tk.Toplevel):
         self._pending = False
         if not self.winfo_exists():
             return
+        start = time.perf_counter()
+        if STATS and start - self._last_frame > 0.25:   # count only while it moves
+            self._stats.update(t=start, frames=0, ms=0.0, events=0)
+        self._last_frame = start
+        self._draw_frame()
+        # Paint now rather than when the pointer stops sending events.
+        self.canvas.update_idletasks()
+        if STATS:
+            self._count_frame(start)
+
+    def _count_frame(self, start: float) -> None:
+        st = self._stats
+        now = time.perf_counter()
+        st["frames"] += 1
+        st["ms"] += (now - start) * 1000
+        if now - st["t"] >= 0.5:
+            print(f"map: {st['frames'] / (now - st['t']):.0f} frames/s, "
+                  f"{st['ms'] / st['frames']:.1f} ms a frame, "
+                  f"{st['events']} pointer events, {len(self.data.points)} systems",
+                  flush=True)
+            st.update(t=now, frames=0, ms=0.0, events=0)
+
+    def _draw_frame(self) -> None:
         c, v, px = self.canvas, self.view, self.px
         c.delete("all")
         self._hits = []
@@ -512,7 +568,8 @@ class MapWindow(tk.Toplevel):
             labels.insert(0, (sx, sy, ref.name + (" ◇" if ref.pretend else "")
                               + "  (reference)", theme.INFO, self.fonts.small, True))
 
-        self._draw_reach()
+        if not self.explore:
+            self._draw_reach()
         if self._hover and self._hover[0] in ("point", "stop", "competitor"):
             sx, sy = self._hover_xy()
             rr = 10 * px
@@ -678,7 +735,9 @@ class MapWindow(tk.Toplevel):
         ranked.sort(key=lambda h: (h[3].key not in selected,
                                    -(h[3].score if h[3].score is not None else -1e9)))
         extra = 0
-        if self._turning:      # names of the best results come back on release
+        # Names of the best results come back on release; with only a few
+        # systems they stay, so nothing blinks while the view turns.
+        if self._turning and len(ranked) > TURN_LABELS_UP_TO:
             ranked = [h for h in ranked if h[3].key in selected]
         for sx, sy, _kind, p in ranked:
             if p.key in selected or extra < MAX_LABELS:
@@ -786,8 +845,8 @@ class MapWindow(tk.Toplevel):
             c.create_line(bx, by, bx + bar_ly * v.scale, by, fill=theme.MUTED, width=2)
             for x in (bx, bx + bar_ly * v.scale):
                 c.create_line(x, by - 4 * px, x, by + 4 * px, fill=theme.MUTED, width=2)
-            label = (f"{bar_ly:,.0f} LY (claim range)" if bar_ly == CLAIM_LY
-                     else f"{bar_ly:,.0f} LY")
+            label = (f"{bar_ly:,.0f} LY (claim range)"
+                     if bar_ly == CLAIM_LY and not self.explore else f"{bar_ly:,.0f} LY")
         else:
             # A tilted view shrinks distances along the line of sight, so a
             # scale bar would mislead; the hop labels give real distances.
@@ -857,6 +916,20 @@ class MapWindow(tk.Toplevel):
                            min(mx + half_w, x0 + size), min(my + half_h, y0 + size),
                            outline=theme.ACCENT, width=2)
 
+    def _help(self) -> str:
+        text = HELP if self.view.flat else HELP_3D
+        if self.explore:   # no routes here
+            text = text.replace(", R the selected route", "").replace(
+                ", R the \nselected route", "").replace("F fits the results, R the selected "
+                                                        "route", "F fits them all")
+        return text
+
+    def _caption(self) -> str:
+        flat = self.view.flat
+        if self.explore:
+            return EXPLORE_CAPTION if flat else EXPLORE_CAPTION_3D
+        return CAPTION if flat else CAPTION_3D
+
     def _draw_legend(self, width: int | None = None) -> None:
         """The key, wrapped onto as many lines as the window needs."""
         c, px = self.legend, self.px
@@ -921,6 +994,10 @@ class MapWindow(tk.Toplevel):
                  (cross, "Inhabited near target"),
                  (triangle, "Claim in progress near target"),
                  (ring(theme.GOOD, (3, 2)), "Within 15 LY of the system under the pointer")]
+        if self.explore:
+            items = [(dot(theme.TEXT), "Unreported system"),
+                     (dot(theme.FAINT), "Visited, or reported since"), (start, "Reference"),
+                     (ring(theme.ACCENT), "Selected")]
         if not self.view.flat:
             items.append((drop, "Line down or up to the grid (level with the reference)"))
         x, y = 8 * px, 12 * px
@@ -968,7 +1045,7 @@ class MapWindow(tk.Toplevel):
                     bits.append(f"{n} system{'' if n == 1 else 's'} shown within 15 LY")
                 parts.append(" · ".join(bits))
         else:
-            parts.append(HELP if self.view.flat else HELP_3D)
+            parts.append(self._help())
         if self.data.missing_points:
             n = self.data.missing_points
             parts.append(f"{n} result{'' if n == 1 else 's'} with no known position")
@@ -1002,9 +1079,21 @@ class MapWindow(tk.Toplevel):
             self._schedule()
 
     def _on_motion(self, e) -> None:
+        if STATS:
+            self._stats["events"] += 1
         if self._drag is None:
-            self._set_hover(self._nearest(e.x, e.y))
-            self.canvas.configure(cursor="hand2" if self._hover else "crosshair")
+            # Look for the system under the pointer once a frame, not on
+            # every one of a fast mouse's moves.
+            if self._hover_at is None:
+                self.after(FRAME_MS, self._check_hover)
+            self._hover_at = (e.x, e.y)
+
+    def _check_hover(self) -> None:
+        at, self._hover_at = self._hover_at, None
+        if at is None or self._drag is not None or not self.winfo_exists():
+            return
+        self._set_hover(self._nearest(*at))
+        self.canvas.configure(cursor="hand2" if self._hover else "crosshair")
 
     def _on_press(self, e) -> None:
         self.canvas.focus_set()
@@ -1012,6 +1101,8 @@ class MapWindow(tk.Toplevel):
         self._dragged = False
 
     def _on_drag(self, e) -> None:
+        if STATS:
+            self._stats["events"] += 1
         if self._drag is None:
             return
         sx, sy, lx, ly = self._drag

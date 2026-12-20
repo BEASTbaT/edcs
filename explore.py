@@ -10,6 +10,7 @@ those tools leave no trace, so these are candidates, not certain firsts.
 """
 from __future__ import annotations
 
+import math
 import os
 import queue
 import re
@@ -20,10 +21,21 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import export
+import mapview
 import neterrors
 import spansh
+import state
 import theme
 import version
+
+# The map draws every result; past about 1000 systems turning the 3D view
+# gets sluggish on an average PC (measured 2026-12-20: 19 ms a redraw at
+# 1000, 41 ms at 2000 on a fast desktop).
+MAX_RESULTS = 1000
+
+# Copy as trip polishes the nearest-neighbour order with 2-opt up to this
+# many systems; past it the polish takes too long to wait for.
+TWO_OPT_LIMIT = 150
 
 # The letter after the sector code in a generated name (… AB-C d12-3) is the
 # size class of the system's main star: a for the smallest stars, h for the
@@ -35,7 +47,11 @@ COLUMNS = {
     "distance": ("DIST LY", 90, "e"),
     "size": ("STAR SIZE", 90, "center"),
     "heard": ("LAST HEARD OF", 130, "center"),
+    "note": ("NOTE", 130, "center"),
 }
+
+NOTE_VISITED = "Visited"
+NOTE_REPORTED = "Reported since"
 
 ABOUT = ("Systems nobody running a tool like EDMC or EDDiscovery has reported arriving in: "
          "Spansh only knows them from routes plotted through them. Someone without those "
@@ -53,18 +69,64 @@ def heard_date(hit: dict) -> str:
     return (hit.get("updated_at") or "")[:10]
 
 
-def row_values(hit: dict) -> list[str]:
+def row_values(hit: dict, note: str = "") -> list[str]:
     return [hit.get("name") or "", f"{hit.get('distance') or 0.0:.1f}",
-            size_code(hit.get("name") or "") or "—", heard_date(hit) or "—"]
+            size_code(hit.get("name") or "") or "—", heard_date(hit) or "—", note]
+
+
+Vec = tuple[float, float, float]
+
+
+def trip_order(start: Vec, stops: list[tuple[str, Vec]]) -> tuple[list[str], float]:
+    """A short order to visit ``stops`` (key, position) in, setting out from
+    ``start``, and its length in LY. Nearest neighbour first, then 2-opt
+    (reversing stretches of the trip while that shortens it) for trips of up
+    to TWO_OPT_LIMIT systems. The trip ends at its last system."""
+    left = list(stops)
+    order: list[tuple[str, Vec]] = []
+    here = start
+    while left:
+        i = min(range(len(left)), key=lambda j: math.dist(here, left[j][1]))
+        here = left[i][1]
+        order.append(left.pop(i))
+    if len(order) <= TWO_OPT_LIMIT:
+        pts = [start] + [xyz for _k, xyz in order]
+        n = len(pts)
+        improved = True
+        while improved:
+            improved = False
+            for i in range(1, n - 1):
+                for j in range(i + 1, n):
+                    a, b, c = pts[i - 1], pts[i], pts[j]
+                    before = math.dist(a, b)
+                    after = math.dist(a, c)
+                    if j + 1 < n:
+                        d = pts[j + 1]
+                        before += math.dist(c, d)
+                        after += math.dist(b, d)
+                    if after < before - 1e-9:
+                        pts[i:j + 1] = pts[i:j + 1][::-1]
+                        order[i - 1:j] = order[i - 1:j][::-1]
+                        improved = True
+    total, here = 0.0, start
+    for _k, xyz in order:
+        total += math.dist(here, xyz)
+        here = xyz
+    return [k for k, _xyz in order], total
 
 
 class ExplorePage(ttk.Frame):
     """Shown instead of the colonisation page when Exploration is picked."""
 
-    def __init__(self, master, fonts, reference: str = "Sol") -> None:
+    def __init__(self, master, fonts, reference: str = "Sol", on_change=None) -> None:
         super().__init__(master)
         self.fonts = fonts
+        self._on_change = on_change or (lambda: None)
         self.hits: dict[str, dict] = {}
+        # Marked as visited by the player, kept between searches (by id64).
+        self.visited: dict[str, dict] = state.load_visited()
+        # Reported since the search, found by Check again.
+        self.reported: set[str] = set()
         self._q: queue.Queue = queue.Queue()
         self._cancel: threading.Event | None = None
         self._worker: threading.Thread | None = None
@@ -72,6 +134,9 @@ class ExplorePage(ttk.Frame):
         self._searched_at = 0.0
         self._export_dir = ""
         self._sort = ("distance", False)
+        self._ref_xyz: tuple[float, float, float] | None = None
+        self._map_win: mapview.MapWindow | None = None
+        self._generation: object = object()
         self._build(reference)
 
     # -------------------------------------------------------------- layout --
@@ -97,7 +162,7 @@ class ExplorePage(ttk.Frame):
                     width=6).pack()
         box = self._field(row, "RESULTS")
         self.max_var = tk.StringVar(value="200")
-        ttk.Spinbox(box, from_=10, to=1000, increment=10, textvariable=self.max_var,
+        ttk.Spinbox(box, from_=10, to=MAX_RESULTS, increment=10, textvariable=self.max_var,
                     width=6).pack()
         self.cancel_btn = ttk.Button(row, text="Cancel", command=self.cancel,
                                      state="disabled")
@@ -114,14 +179,38 @@ class ExplorePage(ttk.Frame):
         top = ttk.Frame(results, style="Card.TFrame")
         top.pack(fill="x", pady=(0, 6))
         ttk.Label(top, text="UNREPORTED SYSTEMS", style="Section.TLabel").pack(side="left")
-        for text, cmd in (("Copy name", self.copy_names), ("Spansh", self.open_spansh),
-                          ("Export CSV", self.export_csv)):
-            ttk.Button(top, text=text, style="Small.TButton", width=0,
-                       command=cmd).pack(side="left", padx=(14 if text == "Copy name" else 2, 2))
+        ttk.Button(top, text="Map", style="SmallAccent.TButton", width=0,
+                   command=self.show_map).pack(side="left", padx=(14, 2))
+        ttk.Button(top, text="Export CSV", style="Small.TButton", width=0,
+                   command=self.export_csv).pack(side="left", padx=2)
+        self.hide_visited_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text="Hide visited", variable=self.hide_visited_var,
+                        style="Small.TCheckbutton",
+                        command=self._refill).pack(side="left", padx=(14, 0))
         self.summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.summary_var,
                   style="CardMuted.TLabel").pack(side="right")
 
+        # The selected system with its own Copy button, so it's plain how to
+        # get a name into the galaxy map.
+        pick = ttk.Frame(results, style="Card.TFrame")
+        pick.pack(side="bottom", fill="x", pady=(8, 0))
+        self.pick_var = tk.StringVar()
+        tk.Label(pick, textvariable=self.pick_var, foreground=theme.TEXT,
+                 background=theme.SURFACE, font=self.fonts.bold).pack(side="left")
+        self.copy_btn = ttk.Button(pick, text="Copy name", style="SmallAccent.TButton",
+                                   width=0, command=self.copy_names)
+        self.trip_btn = ttk.Button(pick, text="Copy as trip", style="SmallAccent.TButton",
+                                   width=0, command=self.copy_trip)
+        self.visit_btn = ttk.Button(pick, text="Mark visited", style="Small.TButton",
+                                    width=0, command=self.toggle_visited)
+        self.check_btn = ttk.Button(pick, text="Check again", style="Small.TButton",
+                                    width=0, command=self.check_again)
+        self.spansh_btn = ttk.Button(pick, text="Spansh", style="Small.TButton", width=0,
+                                     command=self.open_spansh)
+        self.pick_hint = tk.Label(pick, foreground=theme.MUTED, background=theme.SURFACE,
+                                  font=self.fonts.small)
+        self.pick_hint.pack(side="left", padx=(10, 0))
         tk.Label(results, text="Star size comes from the system's name: a for the smallest "
                                "stars up to h for the largest. Named systems have none.",
                  foreground=theme.MUTED, background=theme.SURFACE,
@@ -136,17 +225,24 @@ class ExplorePage(ttk.Frame):
             self.tree.column(key, width=width, anchor=anchor, stretch=key == "name")
         self.tree.tag_configure("a", background=theme.STRIPE_A)
         self.tree.tag_configure("b", background=theme.STRIPE_B)
+        self.tree.tag_configure("done", foreground=theme.FAINT)
         sb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<Control-c>", lambda _e: self.copy_names())
         self.tree.bind("<Double-1>", lambda _e: self.copy_names())
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
+        self.tree.bind("<Button-3>", self._row_menu)
+        self._menu = tk.Menu(self, tearoff=False, background=theme.SURFACE_2,
+                             foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                             activeforeground="#ffd9b3", borderwidth=0)
 
         bar = ttk.Frame(self, style="Status.TFrame", padding=(16, 5))
         bar.pack(fill="x", pady=(10, 0))
         self.status_var = tk.StringVar(
             value="Pick a reference system and radius, then hit Search.")
+        self._on_select()
         ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel").pack(side="left")
         self.progress = ttk.Progressbar(bar, length=260, mode="determinate",
                                         style="Accent.Horizontal.TProgressbar")
@@ -169,8 +265,9 @@ class ExplorePage(ttk.Frame):
         if not ref:
             self.status_var.set("Enter a reference system first.")
             return
-        if not 1 <= radius <= 1000 or not 1 <= max_results <= 1000:
-            self.status_var.set("Keep the radius and results between 1 and 1000.")
+        if not 1 <= radius <= 1000 or not 1 <= max_results <= MAX_RESULTS:
+            self.status_var.set(f"Keep the radius between 1 and 1000 LY and the results "
+                                f"between 1 and {MAX_RESULTS}.")
             return
         self._query = {"reference": ref, "radius": radius, "max": max_results}
         self._cancel = threading.Event()
@@ -189,7 +286,12 @@ class ExplorePage(ttk.Frame):
             self._q.put(("progress", done, total))
         try:
             hits = spansh.search_unreported(ref, radius, max_results, cancel, progress)
-            self._q.put(("done", hits, cancel.is_set()))
+            try:   # for the map: where the reference is
+                r = spansh.find_system(ref)
+                ref_xyz = (r["x"], r["y"], r["z"]) if "x" in r else None
+            except Exception:
+                ref_xyz = None
+            self._q.put(("done", hits, cancel.is_set(), ref_xyz))
         except spansh.SpanshError as exc:
             self._q.put(("error", str(exc)))
         except Exception as exc:  # network trouble: explain it plainly
@@ -202,7 +304,10 @@ class ExplorePage(ttk.Frame):
                 if msg[0] == "progress":
                     self.progress.configure(maximum=max(msg[2], 1), value=msg[1])
                 elif msg[0] == "done":
+                    self._ref_xyz = msg[3]
                     self._show(msg[1], msg[2])
+                elif msg[0] == "checked":
+                    self._checked(msg[1], msg[2], msg[3])
                 elif msg[0] == "error":
                     self._idle()
                     self.status_var.set(msg[1])
@@ -214,7 +319,8 @@ class ExplorePage(ttk.Frame):
     def _idle(self) -> None:
         self.search_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled")
-        self.progress.configure(value=0)
+        self.progress.stop()
+        self.progress.configure(mode="determinate", value=0)
 
     def cancel(self) -> None:
         if self._cancel is not None:
@@ -225,11 +331,14 @@ class ExplorePage(ttk.Frame):
         self._idle()
         self._searched_at = time.time()
         self.hits = {str(h["id64"]): h for h in hits if h.get("id64")}
+        self.reported = set()
+        self._generation = object()
         self._fill()
+        self._on_select()
+        self._update_summary()
+        self._on_change()
         q = self._query
         n = len(self.hits)
-        self.summary_var.set(f"{n} systems within {q['radius']:g} LY of {q['reference']}"
-                             if n else "")
         if cancelled:
             self.status_var.set(f"Cancelled: showing the {n} found so far.")
         elif n:
@@ -238,25 +347,166 @@ class ExplorePage(ttk.Frame):
             self.status_var.set(f"No unreported systems within {q['radius']:g} LY of "
                                 f"{q['reference']}. Try a bigger radius or another area.")
 
+    def _update_summary(self) -> None:
+        q = self._query
+        n = len(self.hits)
+        if not n:
+            self.summary_var.set("")
+            return
+        parts = [f"{n} systems within {q['radius']:g} LY of {q['reference']}"]
+        visited = sum(1 for i in self.hits if i in self.visited)
+        if visited:
+            parts.append(f"{visited} visited" + (" (hidden)" if self.hide_visited_var.get()
+                                                 else ""))
+        if self.reported:
+            parts.append(f"{len(self.reported)} reported since")
+        self.summary_var.set("  ·  ".join(parts))
+
+    def _note(self, iid: str) -> str:
+        if iid in self.visited:
+            return NOTE_VISITED
+        return NOTE_REPORTED if iid in self.reported else ""
+
     def _fill(self) -> None:
         self.tree.delete(*self.tree.get_children())
         key, desc = self._sort
         col = list(COLUMNS).index(key)
+        hide = self.hide_visited_var.get()
 
-        def sort_key(h: dict):
-            v = row_values(h)[col]
+        def sort_key(kv):
+            v = row_values(kv[1], self._note(kv[0]))[col]
             return float(v) if key == "distance" else v.lower()
-        for i, (iid, h) in enumerate(sorted(self.hits.items(), key=lambda kv: sort_key(kv[1]),
-                                            reverse=desc)):
-            self.tree.insert("", "end", iid=iid, values=row_values(h),
-                             tags=("a" if i % 2 == 0 else "b",))
+        rows = [kv for kv in self.hits.items() if not (hide and kv[0] in self.visited)]
+        for i, (iid, h) in enumerate(sorted(rows, key=sort_key, reverse=desc)):
+            note = self._note(iid)
+            tags = ("a" if i % 2 == 0 else "b",) + (("done",) if note else ())
+            self.tree.insert("", "end", iid=iid, values=row_values(h, note), tags=tags)
+
+    def _refill(self) -> None:
+        """Redraw the rows, keeping the selection."""
+        picked = self.tree.selection()
+        self._fill()
+        keep = [i for i in picked if self.tree.exists(i)]
+        if keep:
+            self.tree.selection_set(keep)
+            self.tree.see(keep[0])
+        self._on_select()
+        self._update_summary()
 
     def _on_heading(self, key: str) -> None:
         prev, desc = self._sort
         self._sort = (key, not desc if prev == key else key == "heard")
-        self._fill()
+        self._refill()
 
     # ------------------------------------------------------------- actions --
+    def _all_visited(self) -> bool:
+        picked = self.tree.selection()
+        return bool(picked) and all(i in self.visited for i in picked)
+
+    def _on_select(self) -> None:
+        picked = self._selected()
+        for b in (self.copy_btn, self.trip_btn, self.visit_btn, self.check_btn,
+                  self.spansh_btn):
+            b.pack_forget()
+        if not picked:
+            self.pick_var.set("")
+            self.pick_hint.configure(text="Select a system to copy its name for the galaxy "
+                                          "map (or double-click it)." if self.hits else "")
+            self._map_changed()
+            return
+        if len(picked) == 1:
+            self.pick_var.set(picked[0]["name"])
+            self.copy_btn.configure(text="Copy name")
+            shown = [self.copy_btn, self.visit_btn, self.check_btn, self.spansh_btn]
+            hint = "Paste it into the galaxy map's search."
+        else:
+            self.pick_var.set(f"{len(picked)} systems selected")
+            self.copy_btn.configure(text="Copy names")
+            shown = [self.copy_btn, self.trip_btn, self.visit_btn, self.check_btn]
+            hint = "Copy as trip puts them in a short order to fly, one name per line."
+        self.visit_btn.configure(text="Unmark visited" if self._all_visited()
+                                 else "Mark visited")
+        for i, b in enumerate(shown):
+            b.pack(side="left", padx=(10 if i == 0 else 2, 2), before=self.pick_hint)
+        self.pick_hint.configure(text=hint)
+        self._map_changed()
+
+    def _row_menu(self, event) -> None:
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        if row not in self.tree.selection():
+            self.tree.selection_set(row)
+            self.tree.focus(row)
+        m = self._menu
+        m.delete(0, "end")
+        many = len(self.tree.selection()) > 1
+        m.add_command(label="Copy names" if many else "Copy name", command=self.copy_names)
+        if many:
+            m.add_command(label="Copy as trip", command=self.copy_trip)
+        m.add_command(label="Unmark visited" if self._all_visited() else "Mark visited",
+                      command=self.toggle_visited)
+        m.add_command(label="Check again", command=self.check_again)
+        m.add_separator()
+        m.add_command(label="Open on Spansh", command=self.open_spansh)
+        m.add_command(label="Show on map", command=self.show_map)
+        m.tk_popup(event.x_root, event.y_root)
+        m.grab_release()
+
+    # ----------------------------------------------------------------- map --
+    def show_map(self) -> None:
+        if not self.hits:
+            self.status_var.set("Run a search first: the map shows its results.")
+            return
+        win = self._map_win
+        if win is not None and win.winfo_exists():
+            win.lift()
+        else:
+            self._map_win = mapview.MapWindow(
+                self, self.fonts, on_select=self._map_select,
+                on_copy=self._copy_one,
+                actions=[("Copy name", self.copy_names),
+                         ("Mark or unmark visited", self.toggle_visited),
+                         ("Check again", self.check_again),
+                         ("Open on Spansh", self.open_spansh)],
+                explore=True)
+            self._map_win.focus_set()
+        self._map_win.update_data(self._map_data())
+
+    def _map_changed(self) -> None:
+        win = self._map_win
+        if win is not None and win.winfo_exists():
+            win.update_data(self._map_data())
+
+    def _map_data(self) -> mapview.MapData:
+        hide = self.hide_visited_var.get()
+        points = [mapview.MapPoint(key=iid, name=h["name"], xyz=(h["x"], h["y"], h["z"]),
+                                   style="dim" if self._note(iid) else "normal")
+                  for iid, h in self.hits.items()
+                  if "x" in h and not (hide and iid in self.visited)]
+        ref = None
+        if self._ref_xyz is not None:
+            ref = mapview.Stop(self._query.get("reference", ""), self._ref_xyz, "start")
+        missing = sum(1 for h in self.hits.values() if "x" not in h)
+        return mapview.MapData(points=points, selected=list(self.tree.selection()),
+                               reference=ref, missing_points=missing,
+                               generation=self._generation)
+
+    def _map_select(self, iid: str, add: bool) -> None:
+        if not self.tree.exists(iid):
+            return
+        if add:
+            self.tree.selection_toggle(iid)
+        else:
+            self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+
+    def _copy_one(self, name: str) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(name)
+        self.status_var.set(f"Copied “{name}” to clipboard.")
+
     def _selected(self) -> list[dict]:
         return [self.hits[i] for i in self.tree.selection() if i in self.hits]
 
@@ -269,6 +519,163 @@ class ExplorePage(ttk.Frame):
         self.clipboard_append("\n".join(h["name"] for h in picked))
         self.status_var.set(f"Copied “{picked[0]['name']}” to clipboard." if len(picked) == 1
                             else f"Copied {len(picked)} system names to clipboard.")
+
+    def copy_trip(self) -> None:
+        picked = [(i, self.hits[i]) for i in self.tree.selection() if i in self.hits]
+        stops = [(i, (h["x"], h["y"], h["z"])) for i, h in picked if "x" in h]
+        if len(stops) < 2:
+            self.copy_names()
+            return
+        start = self._ref_xyz
+        if start is None:   # set out from the one nearest the reference
+            first = min(picked, key=lambda kv: kv[1].get("distance") or 0.0)[0]
+            start = next(xyz for i, xyz in stops if i == first)
+        order, total = trip_order(start, stops)
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(self.hits[i]["name"] for i in order))
+        frm = (f" from {self._query.get('reference', '')}" if self._ref_xyz is not None
+               else "")
+        self.status_var.set(f"Copied a trip of {len(order)} systems, about {total:,.0f} LY"
+                            f"{frm}. Plot them in the galaxy map one after another.")
+
+    def toggle_visited(self) -> None:
+        picked = [i for i in self.tree.selection() if i in self.hits]
+        if not picked:
+            self.status_var.set("Select one or more systems first.")
+            return
+        if self._all_visited():
+            for i in picked:
+                self.visited.pop(i, None)
+            done = "Unmarked"
+        else:
+            for i in picked:
+                self.visited.setdefault(i, {"name": self.hits[i]["name"], "at": time.time()})
+            done = "Marked"
+        try:
+            state.save_visited(self.visited)
+        except OSError as exc:
+            self.status_var.set(f"Couldn't save the visited marks: {exc}")
+            return
+        self._refill()
+        self._map_changed()
+        what = f"“{self.hits[picked[0]]['name']}”" if len(picked) == 1 \
+            else f"{len(picked)} systems"
+        self.status_var.set(f"{done} {what} as visited." if done == "Marked"
+                            else f"{done} {what}.")
+
+    def check_again(self) -> None:
+        """Ask Spansh about the selected systems again, in case someone has
+        reported them since the search."""
+        if self.busy():
+            return
+        ids = [i for i in self.tree.selection() if i in self.hits]
+        if not ids:
+            self.status_var.set("Select one or more systems first.")
+            return
+        self._cancel = threading.Event()
+        self.search_btn.configure(state="disabled")
+        self.cancel_btn.configure(state="normal")
+        self.progress.configure(mode="indeterminate")
+        self.progress.start(15)
+        self.status_var.set(f"Checking {len(ids)} system{'s' if len(ids) != 1 else ''} "
+                            f"on Spansh…")
+        self._worker = threading.Thread(target=self._check, daemon=True,
+                                        args=(ids, self._cancel))
+        self._worker.start()
+        self.after(100, self._poll)
+
+    def _check(self, ids: list[str], cancel: threading.Event) -> None:
+        try:
+            found = spansh.lookup_systems([int(i) for i in ids], cancel)
+            self._q.put(("checked", ids, found, cancel.is_set()))
+        except spansh.SpanshError as exc:
+            self._q.put(("error", str(exc)))
+        except Exception as exc:
+            self._q.put(("error", neterrors.message(exc)))
+
+    def _checked(self, ids: list[str], found: dict[int, dict], cancelled: bool) -> None:
+        self._idle()
+        if cancelled:
+            self.status_var.set("Check cancelled.")
+            return
+        newly = []
+        for i in ids:
+            hit, now = self.hits.get(i), found.get(int(i))
+            if hit is None or now is None:
+                continue
+            if now.get("updated_at"):
+                hit["updated_at"] = now["updated_at"]
+            if spansh.is_unreported(now):
+                self.reported.discard(i)
+            else:
+                if i not in self.reported:
+                    newly.append(hit["name"])
+                self.reported.add(i)
+        self._refill()
+        self._map_changed()
+        self._on_change()
+        gone = sum(1 for i in ids if i in self.reported)
+        if not gone:
+            self.status_var.set("Still unreported." if len(ids) == 1
+                                else f"All {len(ids)} are still unreported.")
+        elif len(ids) == 1:
+            self.status_var.set(f"“{self.hits[ids[0]]['name']}” has been reported since "
+                                f"your search: someone got there first.")
+        else:
+            self.status_var.set(f"{gone} of {len(ids)} have been reported since your "
+                                f"search" + (f": {', '.join(newly[:3])}"
+                                             + ("…" if len(newly) > 3 else "")
+                                             if newly else "") + ".")
+
+    # ------------------------------------------------------------- session --
+    def snapshot(self) -> dict | None:
+        """The results, for the session file, so they're back on the next start."""
+        if not self.hits or not self._query:
+            return None
+        return {"query": self._query, "searched_at": self._searched_at,
+                "ref_xyz": list(self._ref_xyz) if self._ref_xyz else None,
+                "hits": list(self.hits.values()), "reported": sorted(self.reported),
+                "sort": list(self._sort), "selected": list(self.tree.selection()),
+                "hide_visited": self.hide_visited_var.get()}
+
+    def restore(self, data) -> None:
+        if not isinstance(data, dict) or self.busy():
+            return
+        try:
+            q = data["query"]
+            query = {"reference": str(q["reference"]), "radius": float(q["radius"]),
+                     "max": int(q["max"])}
+            hits = {str(h["id64"]): h for h in data.get("hits") or []
+                    if isinstance(h, dict) and h.get("id64") and h.get("name")
+                    and not spansh.is_test_entry(h)}
+            ref = data.get("ref_xyz")
+            ref_xyz = (float(ref[0]), float(ref[1]), float(ref[2])) if ref else None
+            searched_at = float(data.get("searched_at") or 0)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return
+        if not hits:
+            return
+        self._query, self.hits, self._ref_xyz = query, hits, ref_xyz
+        self._searched_at = searched_at
+        self.reported = {str(i) for i in data.get("reported") or []} & set(hits)
+        sort = data.get("sort")
+        if isinstance(sort, list) and len(sort) == 2 and sort[0] in COLUMNS:
+            self._sort = (sort[0], bool(sort[1]))
+        self.hide_visited_var.set(bool(data.get("hide_visited")))
+        self.ref_var.set(query["reference"])
+        self.radius_var.set(f"{query['radius']:g}")
+        self.max_var.set(str(query["max"]))
+        self._generation = object()
+        self._fill()
+        keep = [i for i in data.get("selected") or [] if self.tree.exists(str(i))]
+        if keep:
+            self.tree.selection_set(keep)
+            self.tree.see(keep[0])
+        self._on_select()
+        self._update_summary()
+        when = f" from {state.age_text(searched_at)}" if searched_at else ""
+        self.status_var.set(f"Reopened your last search{when}. Use Check again on a system "
+                            f"before you fly there.")
 
     def open_spansh(self) -> None:
         picked = self._selected()

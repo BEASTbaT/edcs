@@ -320,12 +320,29 @@ all, not even their main star. Systems that need a permit are left out.
 
 The list shows each system's distance, a star size letter taken from its name
 (a for the smallest stars up to h for the largest) and when Spansh last heard
-of it. **Copy name** (or a double-click) puts it on the clipboard for the
-galaxy map, **Spansh** opens its page and **Export CSV** saves the list.
+of it. Select a system and its name appears under the list with a **Copy
+name** button, ready to paste into the galaxy map (a double-click or Ctrl+C
+does the same, and with several selected you get one name per line).
+**Spansh** opens its page, right-click a row for the same actions, and
+**Export CSV** saves the list.
+
+With several systems selected, **Copy as trip** copies them in a short order
+to fly, setting out from the reference, so you can plot them in the galaxy
+map one after another. **Mark visited** greys out a system in the list and on
+the map and keeps it marked in later searches; **Hide visited** takes them out
+of sight. **Check again** asks Spansh about the selected systems once more,
+so you find out if someone has reported one since your search before you fly
+there.
+
+The orange **Map** button draws the list the same way as the colonisation
+map: from above, or tilted with **3D view** to see what sits above or below.
+Clicking a system on the map selects it in the list. A search returns up to
+1000 systems, which the map still turns smoothly on an average PC.
 
 Someone who doesn't run those tools may still have been there first, so check
 the galaxy map before you go. Switching pages keeps both pages' results, and
-EDCS opens on the page you used last.
+EDCS opens on the page you used last, with your last exploration search still
+there.
 
 ## How systems are ranked
 

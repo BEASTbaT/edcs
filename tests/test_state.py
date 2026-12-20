@@ -56,6 +56,11 @@ class SnapshotTest(unittest.TestCase):
         state.save_flags({})
         self.assertEqual(state.load_flags(), {})
 
+    def test_visited_round_trip(self):
+        self.assertEqual(state.load_visited(), {})
+        state.save_visited({"7": {"name": "Synuefe ZY-Z c16-8", "at": 2.0}})
+        self.assertEqual(state.load_visited(), {"7": {"name": "Synuefe ZY-Z c16-8", "at": 2.0}})
+
     def test_damaged_flags_file_is_ignored(self):
         with open(state.flags_path(), "w", encoding="utf-8") as fh:
             fh.write("{not json")

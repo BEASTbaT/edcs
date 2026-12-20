@@ -173,7 +173,8 @@ class App(tk.Tk):
         self._build_controls()
         self._build_body()
         self._build_statusbar()
-        self.explore_page = explore.ExplorePage(self, self.fonts)
+        self.explore_page = explore.ExplorePage(self, self.fonts,
+                                                on_change=self._schedule_save)
         self._page = ""
         self.show_page(self.prefs.get("page") or PAGE_COLONISE)
         self._on_mode_change()
@@ -3314,8 +3315,12 @@ class App(tk.Tk):
 
     def _save_session(self) -> None:
         self._save_pending = False
+        snap = self._snapshot()
+        explored = self.explore_page.snapshot()
+        if explored:   # the session only: named saves are for colonisation searches
+            snap["explore"] = explored
         try:
-            state.save_session(self._snapshot())
+            state.save_session(snap)
         except OSError as exc:
             self._status(f"Couldn't save the session: {exc}")
 
@@ -3336,6 +3341,7 @@ class App(tk.Tk):
                 pass
         if win.get("sash"):
             self.after(300, lambda: self.panes.sashpos(0, int(win["sash"])))
+        self.explore_page.restore(snap.get("explore"))
         self._load_snapshot(snap, "last session")
 
     def _load_snapshot(self, snap: dict, label: str, recheck: bool = True) -> None:

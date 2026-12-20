@@ -548,12 +548,19 @@ def is_unreported(hit: dict) -> bool:
     return not hit.get("bodies") and not hit.get("body_count")
 
 
+# A tool's test message left a system called "Test" in Spansh, 1 LY from Sol
+# where no star is. It has no bodies, so it would show as unreported.
+def is_test_entry(hit: dict) -> bool:
+    return (hit.get("name") or "").strip().lower() == "test"
+
+
 def search_unreported(reference_system: str, max_distance_ly: float, max_results: int,
                       cancel_event: threading.Event | None = None,
                       progress=None) -> list[dict]:
     """Systems with no reported bodies near ``reference_system``, nearest first."""
     return _search_paged(unreported_payload(reference_system, max_distance_ly),
-                         max_results, cancel_event, progress, is_unreported)
+                         max_results, cancel_event, progress,
+                         lambda h: is_unreported(h) and not is_test_entry(h))
 
 # ------------------------------------------------------ treat as colonised --
 # A player can treat the reference system as if it were colonised, to see
@@ -744,6 +751,30 @@ def resolve_system_names(id64s: list[int]) -> dict[int, str]:
             except (KeyError, TypeError, ValueError):
                 pass
     return names
+
+
+def lookup_systems(id64s: list[int], cancel_event=None) -> dict[int, dict]:
+    """Current search hits (bodies included) for systems by id64, 100 to a
+    request. The Exploration page uses it to see whether an unreported system
+    has been reported since the search."""
+    found: dict[int, dict] = {}
+    unique = list(dict.fromkeys(id64s))
+    for i in range(0, len(unique), 100):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        chunk = unique[i:i + 100]
+        _throttled_wait()
+        resp = _session.post(
+            f"{BASE_URL}/systems/search",
+            json={"filters": {"id64": {"value": chunk}}, "size": len(chunk)},
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            raise SpanshError(f"Spansh lookup failed (HTTP {resp.status_code}): "
+                              f"{resp.text[:200]}")
+        for r in resp.json().get("results", []):
+            found[r["id64"]] = r
+    return found
 
 
 def fetch_system_dump(id64: int, fresh: bool = False,
