@@ -32,6 +32,7 @@ import bridging
 import buildplan
 import dumpcache
 import eta
+import explore
 import export
 import features
 import mapview
@@ -98,6 +99,10 @@ NUMERIC_COLUMNS = ("score", "distance", "meta", "bodies", "landable", "bio", "no
                    "median_ls", "claim", "bridges")
 ASCENDING_FIRST = ("bridges", "distance")  # fewest / nearest first reads better
 
+PAGE_COLONISE = "colonisation"
+PAGE_EXPLORE = "exploration"
+PAGES = {PAGE_COLONISE: ("Colonisation", version.APP_FULL_NAME),
+         PAGE_EXPLORE: ("Exploration", "Unreported systems: places nobody has reported visiting")}
 MODE_DIRECT = "direct"
 MODE_BRIDGE = "bridge"
 MODE_TARGET = "target"
@@ -162,9 +167,15 @@ class App(tk.Tk):
 
         self.prefs = state.load_prefs()
         self._build_header()
+        # Two pages share the window and swap with the switcher by the title:
+        # colonisation (everything below the header) and exploration.
+        self.colonise_page = ttk.Frame(self)
         self._build_controls()
         self._build_body()
         self._build_statusbar()
+        self.explore_page = explore.ExplorePage(self, self.fonts)
+        self._page = ""
+        self.show_page(self.prefs.get("page") or PAGE_COLONISE)
         self._on_mode_change()
         self._on_purpose_change()
         self._apply_columns(MODE_DIRECT, purposes.NONE_KEY)
@@ -217,28 +228,76 @@ class App(tk.Tk):
         hdr.pack(fill="x")
         left = ttk.Frame(hdr)
         left.pack(side="left")
-        ttk.Label(left, text=version.APP_NAME, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(left, text=f"{version.APP_FULL_NAME}  ·  v{version.VERSION}  ·  "
-                             "live data from Spansh",
-                  style="Muted.TLabel").pack(anchor="w")
+        title = ttk.Frame(left)
+        title.pack(anchor="w")
+        ttk.Label(title, text=version.APP_NAME, style="Title.TLabel").pack(side="left")
+        # Switches the page below the header: colonisation or exploration.
+        self.page_btn = ttk.Menubutton(title, style="Small.TMenubutton", width=0)
+        menu = tk.Menu(self.page_btn, tearoff=False, background=theme.SURFACE_2,
+                       foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
+                       activeforeground="#ffd9b3", borderwidth=0)
+        for key, (name, _sub) in PAGES.items():
+            menu.add_command(label=name, command=lambda k=key: self.show_page(k))
+        self.page_btn["menu"] = menu
+        self.page_btn.pack(side="left", padx=(12, 0), pady=(4, 0))
+        self.subtitle_var = tk.StringVar()
+        ttk.Label(left, textvariable=self.subtitle_var, style="Muted.TLabel").pack(anchor="w")
 
         self.mode_var = tk.StringVar(value=MODE_DIRECT)
-        seg = ttk.Frame(hdr)
+        seg = self._mode_tabs = ttk.Frame(hdr)
         seg.pack(side="right", anchor="s", pady=(0, 2))
         for text, value in (("DIRECT CLAIMS", MODE_DIRECT), ("BRIDGE TARGETS", MODE_BRIDGE),
                             ("TARGETED", MODE_TARGET)):
             ttk.Radiobutton(seg, text=text, value=value, variable=self.mode_var,
                             style="Segment.TRadiobutton",
                             command=self._on_mode_change).pack(side="left")
-        ttk.Button(hdr, text="About", style="Small.TButton",
-                   command=self._show_about).pack(side="right", anchor="s",
-                                                  padx=(0, 14), pady=(0, 2))
+        self._about_btn = ttk.Button(hdr, text="About", style="Small.TButton",
+                                     command=self._show_about)
+        self._about_btn.pack(side="right", anchor="s", padx=(0, 14), pady=(0, 2))
         # Turns orange with a count when a check found something new.
         self.watch_btn = ttk.Button(hdr, text="★ Watchlist", style="Small.TButton",
                                     command=self.show_watchlist)
         self.watch_btn.pack(side="right", anchor="s", padx=(0, 6), pady=(0, 2))
         # Shown only when a newer release exists.
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
+
+    def show_page(self, key: str) -> None:
+        """Show the colonisation or exploration page below the header."""
+        if key not in PAGES:
+            key = PAGE_COLONISE
+        if key == self._page:
+            return
+        self._page = key
+        name, sub = PAGES[key]
+        self.page_btn.configure(text=name)
+        self.subtitle_var.set(f"{sub}  ·  v{version.VERSION}  ·  live data from Spansh")
+        colonise = key == PAGE_COLONISE
+        (self.explore_page if colonise else self.colonise_page).pack_forget()
+        (self.colonise_page if colonise else self.explore_page).pack(fill="both", expand=True)
+        # The mode tabs and the Watchlist belong to colonisation.
+        if colonise:
+            self._mode_tabs.pack(side="right", anchor="s", pady=(0, 2), before=self._about_btn)
+            self.watch_btn.pack(side="right", anchor="s", padx=(0, 6), pady=(0, 2),
+                                after=self._about_btn)
+        else:
+            self._mode_tabs.pack_forget()
+            self.watch_btn.pack_forget()
+            if not self.explore_page.ref_var.get().strip() or not self.explore_page.hits:
+                self.explore_page.ref_var.set(self.ref_var.get().strip()
+                                              or self.explore_page.ref_var.get())
+        if self.prefs.get("page") != key:
+            self.prefs["page"] = key
+            try:
+                state.save_prefs(self.prefs)
+            except OSError:
+                pass
+
+    def _on_escape(self) -> None:
+        if self._page == PAGE_EXPLORE:
+            if self.explore_page.busy():
+                self.explore_page.cancel()
+        elif self._busy():
+            self.cancel_search()
 
     def _field(self, parent, label: str) -> ttk.Frame:
         box = ttk.Frame(parent, style="Card.TFrame")
@@ -249,7 +308,7 @@ class App(tk.Tk):
         return box
 
     def _build_controls(self) -> None:
-        card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
+        card = ttk.Frame(self.colonise_page, style="Card.TFrame", padding=(14, 10, 14, 10))
         card.pack(fill="x", padx=16, pady=(8, 0))
         row = ttk.Frame(card, style="Card.TFrame")
         row.pack(fill="x")
@@ -378,10 +437,10 @@ class App(tk.Tk):
                                               dict(fill="x", pady=(2, 0)))
         self._hint_toggle.pack(anchor="w", pady=(8, 0))
 
-        self.bind("<Escape>", lambda _e: self.cancel_search() if self._busy() else None)
+        self.bind("<Escape>", lambda _e: self._on_escape())
 
     def _build_body(self) -> None:
-        panes = self.panes = ttk.PanedWindow(self, orient="vertical")
+        panes = self.panes = ttk.PanedWindow(self.colonise_page, orient="vertical")
         panes.pack(fill="both", expand=True, padx=16, pady=(10, 0))
 
         # --- results
@@ -623,7 +682,7 @@ class App(tk.Tk):
         panes.bind("<Map>", lambda _e: self.after(50, place_sash))
 
     def _build_statusbar(self) -> None:
-        bar = ttk.Frame(self, style="Status.TFrame", padding=(16, 5))
+        bar = ttk.Frame(self.colonise_page, style="Status.TFrame", padding=(16, 5))
         bar.pack(fill="x", pady=(10, 0))
         self.status_var = tk.StringVar(value="Ready. Enter a reference system and hit Search.")
         ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel").pack(side="left")

@@ -521,6 +521,40 @@ def _claimable_payload(reference_system: str, max_distance_ly: float, min_bodies
     return payload
 
 
+
+# ------------------------------------------------------- unreported systems --
+# A system nobody running an EDDN tool (EDMC, EDDiscovery...) has arrived in
+# is known to Spansh only from plotted routes: a name and a position, no
+# bodies. Arriving scans the main star by itself, so any reported visit adds
+# at least that one body. With no bodies its estimated mapping value is 0,
+# which Spansh can filter on; a star-only system that was visited has the
+# star's value (checked 2026-12-19). body_count can't be used: it is missing
+# on these systems, not 0.
+def unreported_payload(reference_system: str, max_distance_ly: float) -> dict:
+    return {
+        "filters": {
+            "estimated_mapping_value": {"comparison": "<=>", "value": [0, 0]},
+            "needs_permit": {"value": False},
+            "distance": {"min": "0", "max": str(max_distance_ly)},
+        },
+        "sort": [{"distance": {"direction": "asc"}}],
+        "size": 100,
+        "page": 0,
+        "reference_system": reference_system,
+    }
+
+
+def is_unreported(hit: dict) -> bool:
+    return not hit.get("bodies") and not hit.get("body_count")
+
+
+def search_unreported(reference_system: str, max_distance_ly: float, max_results: int,
+                      cancel_event: threading.Event | None = None,
+                      progress=None) -> list[dict]:
+    """Systems with no reported bodies near ``reference_system``, nearest first."""
+    return _search_paged(unreported_payload(reference_system, max_distance_ly),
+                         max_results, cancel_event, progress, is_unreported)
+
 # ------------------------------------------------------ treat as colonised --
 # A player can treat the reference system as if it were colonised, to see
 # what a colony there would open up (say a system 30 bridges out). For that

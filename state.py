@@ -105,7 +105,8 @@ def _read_json(path: str) -> dict | None:
 # ------------------------------------------------------------- preferences --
 PREF_DEFAULTS = {"check_updates": True,
                  "seen_version": "",   # last version whose "What's new" was handled
-                 "hidden_columns": []}  # table columns hidden with Columns
+                 "hidden_columns": [],  # table columns hidden with Columns
+                 "page": "colonisation"}  # the page open last: colonisation or exploration
 
 
 def prefs_path() -> str:

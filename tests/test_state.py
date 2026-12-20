@@ -100,11 +100,13 @@ class SnapshotTest(unittest.TestCase):
 
     def test_prefs_default_and_round_trip(self):
         self.assertEqual(state.load_prefs(),
-                         {"check_updates": True, "seen_version": "", "hidden_columns": []})
+                         {"check_updates": True, "seen_version": "", "hidden_columns": [],
+                          "page": "colonisation"})
         state.save_prefs({"check_updates": False, "seen_version": "1.5.0",
                           "hidden_columns": ["star"], "junk": 1})
         self.assertEqual(state.load_prefs(), {"check_updates": False, "seen_version": "1.5.0",
-                                              "hidden_columns": ["star"]})
+                                              "hidden_columns": ["star"],
+                                              "page": "colonisation"})
 
     def test_age_text(self):
         self.assertEqual(state.age_text(1000, now=1030), "just now")

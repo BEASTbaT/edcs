@@ -310,6 +310,23 @@ columns you can see, in the order you've sorted them, give every step of a
 planned bridge route, and spell out what the table shows with marks, such
 as a system you flagged unavailable.
 
+### Exploration: unreported systems
+
+EDCS has a second page for explorers. Pick **Exploration** in the switcher
+next to the EDCS title and it lists the systems near a reference that nobody
+running a tool like EDMC or EDDiscovery has reported arriving in. Spansh only
+knows them from routes plotted through them, so they have no known bodies at
+all, not even their main star. Systems that need a permit are left out.
+
+The list shows each system's distance, a star size letter taken from its name
+(a for the smallest stars up to h for the largest) and when Spansh last heard
+of it. **Copy name** (or a double-click) puts it on the clipboard for the
+galaxy map, **Spansh** opens its page and **Export CSV** saves the list.
+
+Someone who doesn't run those tools may still have been there first, so check
+the galaxy map before you go. Switching pages keeps both pages' results, and
+EDCS opens on the page you used last.
+
 ## How systems are ranked
 
 Without a purpose, systems are ranked on general colonisation value:
