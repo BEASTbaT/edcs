@@ -330,7 +330,9 @@ With several systems selected, **Copy as trip** copies them in a short order
 to fly, setting out from the reference, so you can plot them in the galaxy
 map one after another. **Mark visited** greys out a system in the list and on
 the map and keeps it marked in later searches; **Hide visited** takes them out
-of sight. **Check again** asks Spansh about the selected systems once more,
+of sight and **Clear visited** removes every mark. When you arrive somewhere,
+**Visited, next** marks it and selects and copies the nearest system you
+haven't visited yet, ready to paste into the galaxy map. **Check again** asks Spansh about the selected systems once more,
 so you find out if someone has reported one since your search before you fly
 there.
 

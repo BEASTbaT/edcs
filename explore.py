@@ -115,6 +115,24 @@ def trip_order(start: Vec, stops: list[tuple[str, Vec]]) -> tuple[list[str], flo
     return [k for k, _xyz in order], total
 
 
+def nearest_unvisited(hits: dict[str, dict], here: str,
+                      skip: set[str] | dict) -> tuple[str, float] | None:
+    """The system in ``hits`` nearest to ``here`` (both by key) that isn't
+    ``here`` or in ``skip``, and how far it is in LY."""
+    h = hits.get(here)
+    if h is None or "x" not in h:
+        return None
+    at = (h["x"], h["y"], h["z"])
+    best: tuple[str, float] | None = None
+    for k, o in hits.items():
+        if k == here or k in skip or "x" not in o:
+            continue
+        d = math.dist(at, (o["x"], o["y"], o["z"]))
+        if best is None or d < best[1]:
+            best = (k, d)
+    return best
+
+
 class ExplorePage(ttk.Frame):
     """Shown instead of the colonisation page when Exploration is picked."""
 
@@ -138,6 +156,7 @@ class ExplorePage(ttk.Frame):
         self._map_win: mapview.MapWindow | None = None
         self._generation: object = object()
         self._build(reference)
+        self._update_summary()
 
     # -------------------------------------------------------------- layout --
     def _field(self, parent, label: str) -> ttk.Frame:
@@ -184,9 +203,13 @@ class ExplorePage(ttk.Frame):
         ttk.Button(top, text="Export CSV", style="Small.TButton", width=0,
                    command=self.export_csv).pack(side="left", padx=2)
         self.hide_visited_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Hide visited", variable=self.hide_visited_var,
-                        style="Small.TCheckbutton",
-                        command=self._refill).pack(side="left", padx=(14, 0))
+        self.hide_check = ttk.Checkbutton(top, text="Hide visited",
+                                          variable=self.hide_visited_var,
+                                          style="Small.TCheckbutton", command=self._refill)
+        self.hide_check.pack(side="left", padx=(14, 0))
+        # Shown while any system is marked visited.
+        self.clear_btn = ttk.Button(top, text="Clear visited", style="Small.TButton",
+                                    width=0, command=self.clear_visited)
         self.summary_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.summary_var,
                   style="CardMuted.TLabel").pack(side="right")
@@ -204,6 +227,8 @@ class ExplorePage(ttk.Frame):
                                    width=0, command=self.copy_trip)
         self.visit_btn = ttk.Button(pick, text="Mark visited", style="Small.TButton",
                                     width=0, command=self.toggle_visited)
+        self.next_btn = ttk.Button(pick, text="Visited, next", style="Small.TButton",
+                                   width=0, command=self.visited_next)
         self.check_btn = ttk.Button(pick, text="Check again", style="Small.TButton",
                                     width=0, command=self.check_again)
         self.spansh_btn = ttk.Button(pick, text="Spansh", style="Small.TButton", width=0,
@@ -348,6 +373,10 @@ class ExplorePage(ttk.Frame):
                                 f"{q['reference']}. Try a bigger radius or another area.")
 
     def _update_summary(self) -> None:
+        if self.visited:
+            self.clear_btn.pack(side="left", padx=(8, 0), after=self.hide_check)
+        else:
+            self.clear_btn.pack_forget()
         q = self._query
         n = len(self.hits)
         if not n:
@@ -405,8 +434,8 @@ class ExplorePage(ttk.Frame):
 
     def _on_select(self) -> None:
         picked = self._selected()
-        for b in (self.copy_btn, self.trip_btn, self.visit_btn, self.check_btn,
-                  self.spansh_btn):
+        for b in (self.copy_btn, self.trip_btn, self.visit_btn, self.next_btn,
+                  self.check_btn, self.spansh_btn):
             b.pack_forget()
         if not picked:
             self.pick_var.set("")
@@ -417,8 +446,10 @@ class ExplorePage(ttk.Frame):
         if len(picked) == 1:
             self.pick_var.set(picked[0]["name"])
             self.copy_btn.configure(text="Copy name")
-            shown = [self.copy_btn, self.visit_btn, self.check_btn, self.spansh_btn]
-            hint = "Paste it into the galaxy map's search."
+            shown = [self.copy_btn, self.visit_btn, self.next_btn, self.check_btn,
+                     self.spansh_btn]
+            hint = ("Paste it into the galaxy map's search. Visited, next marks it and "
+                    "copies the nearest one you haven't visited.")
         else:
             self.pick_var.set(f"{len(picked)} systems selected")
             self.copy_btn.configure(text="Copy names")
@@ -446,6 +477,8 @@ class ExplorePage(ttk.Frame):
             m.add_command(label="Copy as trip", command=self.copy_trip)
         m.add_command(label="Unmark visited" if self._all_visited() else "Mark visited",
                       command=self.toggle_visited)
+        if not many:
+            m.add_command(label="Visited, next", command=self.visited_next)
         m.add_command(label="Check again", command=self.check_again)
         m.add_separator()
         m.add_command(label="Open on Spansh", command=self.open_spansh)
@@ -467,6 +500,7 @@ class ExplorePage(ttk.Frame):
                 on_copy=self._copy_one,
                 actions=[("Copy name", self.copy_names),
                          ("Mark or unmark visited", self.toggle_visited),
+                         ("Visited, next", self.visited_next),
                          ("Check again", self.check_again),
                          ("Open on Spansh", self.open_spansh)],
                 explore=True)
@@ -551,10 +585,7 @@ class ExplorePage(ttk.Frame):
             for i in picked:
                 self.visited.setdefault(i, {"name": self.hits[i]["name"], "at": time.time()})
             done = "Marked"
-        try:
-            state.save_visited(self.visited)
-        except OSError as exc:
-            self.status_var.set(f"Couldn't save the visited marks: {exc}")
+        if not self._save_visited():
             return
         self._refill()
         self._map_changed()
@@ -562,6 +593,57 @@ class ExplorePage(ttk.Frame):
             else f"{len(picked)} systems"
         self.status_var.set(f"{done} {what} as visited." if done == "Marked"
                             else f"{done} {what}.")
+
+    def _save_visited(self) -> bool:
+        try:
+            state.save_visited(self.visited)
+            return True
+        except OSError as exc:
+            self.status_var.set(f"Couldn't save the visited marks: {exc}")
+            return False
+
+    def visited_next(self) -> None:
+        """Mark the selected system visited, then select and copy the nearest
+        one not yet visited, ready for the galaxy map."""
+        picked = [i for i in self.tree.selection() if i in self.hits]
+        if len(picked) != 1:
+            self.status_var.set("Select the one system you've just visited.")
+            return
+        here = picked[0]
+        self.visited.setdefault(here, {"name": self.hits[here]["name"], "at": time.time()})
+        if not self._save_visited():
+            return
+        nxt = nearest_unvisited(self.hits, here, set(self.visited) | self.reported)
+        self._refill()
+        self._map_changed()
+        done = f"Marked “{self.hits[here]['name']}” as visited."
+        if nxt is None:
+            self.status_var.set(done + " That was the last one in this list.")
+            return
+        iid, ly = nxt
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+        name = self.hits[iid]["name"]
+        self.clipboard_clear()
+        self.clipboard_append(name)
+        self.status_var.set(f"{done} Next: “{name}”, {ly:.1f} LY away, copied to clipboard.")
+
+    def clear_visited(self) -> None:
+        n = len(self.visited)
+        if not n:
+            return
+        if not messagebox.askyesno(
+                "Clear visited",
+                f"Remove the visited mark from all {n} system{'s' if n != 1 else ''}, "
+                f"including ones from earlier searches?", parent=self):
+            return
+        self.visited = {}
+        if not self._save_visited():
+            return
+        self._refill()
+        self._map_changed()
+        self.status_var.set("Cleared all visited marks.")
 
     def check_again(self) -> None:
         """Ask Spansh about the selected systems again, in case someone has

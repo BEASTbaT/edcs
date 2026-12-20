@@ -30,6 +30,18 @@ class SizeCodeTest(unittest.TestCase):
                          ["Sol", "0.0", "—", "—", "Visited"])
 
 
+class NearestUnvisitedTest(unittest.TestCase):
+    HITS = {"a": {"x": 0, "y": 0, "z": 0}, "b": {"x": 5, "y": 0, "z": 0},
+            "c": {"x": 0, "y": 3, "z": 0}, "d": {"x": 1, "y": 0, "z": 0},
+            "e": {"name": "no position"}}
+
+    def test_nearest_skipping_visited(self):
+        self.assertEqual(explore.nearest_unvisited(self.HITS, "a", set()), ("d", 1.0))
+        self.assertEqual(explore.nearest_unvisited(self.HITS, "a", {"d"}), ("c", 3.0))
+        self.assertIsNone(explore.nearest_unvisited(self.HITS, "a", {"b", "c", "d"}))
+        self.assertIsNone(explore.nearest_unvisited(self.HITS, "e", set()))
+
+
 class TripOrderTest(unittest.TestCase):
     def test_line_is_flown_in_order(self):
         stops = [("c", (30, 0, 0)), ("a", (10, 0, 0)), ("d", (40, 0, 0)), ("b", (20, 0, 0))]
