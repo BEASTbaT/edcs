@@ -55,7 +55,8 @@ system you claim a stepping stone within range, build its cheapest primary
 port, claim the next system from there, and repeat until the target is in
 reach. EDCS:
 
-- finds systems up to your chosen number of bridges out,
+- finds systems up to your chosen number of bridges out, and says in the
+  summary how many more would need just one bridge more,
 - works out an actual chain of claimable systems for each one,
 - prefers bridge systems that are cheap to build in: companion stars close
   by, so the port isn't stranded far from arrival,

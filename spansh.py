@@ -438,6 +438,49 @@ def _search_paged(payload: dict, max_results: int, cancel_event, progress, keep,
     return results[:max_results]
 
 
+def count_one_bridge_further(reference_system: str, max_distance_ly: float,
+                             min_bodies: int, max_bodies: int, max_bridges: int,
+                             names: list[str] | None = None,
+                             body_filters: list[dict] | None = None
+                             ) -> tuple[int, bool] | None:
+    """How many systems a bridge search left out only because they need one
+    bridge more than ``max_bridges``: same area and filters, the next 15 LY
+    band out from inhabited space. One request: when Spansh has more than a
+    page of them the count is scaled from the page, and the bool says it's an
+    estimate. None when it can't be counted in one request."""
+    if names is not None and len(names) > NAME_CHUNK:
+        return None
+    lo = CLAIM_RANGE_LY * (max_bridges + 1)
+    band = (lo, lo + CLAIM_RANGE_LY)
+    payload = _claimable_payload(reference_system, max_distance_ly, min_bodies,
+                                 max_bodies, band, body_filters)
+    if names is not None:
+        if not names:
+            return 0, False
+        payload["filters"]["name"] = {"value": sorted(set(names))}
+    page_hits, count = _search_page(payload)
+    kept = sum(1 for h in page_hits if _keep(h, band))
+    if not page_hits or count <= len(page_hits):
+        return kept, False
+    return round(kept / len(page_hits) * count), True
+
+
+def past_limit_text(found: tuple[int, bool] | None, max_bridges: int,
+                    limit: int, more: bool = True) -> str:
+    """The summary note for count_one_bridge_further, or "" for none."""
+    if not found or not found[0]:
+        return ""
+    n, estimate = found
+    about = "about " if estimate else ""
+    need = max_bridges + 1
+    what = "more" if more else ("system" if n == 1 and not estimate else "systems")
+    verb = "needs" if n == 1 and not estimate else "need"
+    text = f"{about}{n} {what} {verb} at least {need} bridges"
+    if max_bridges < limit:
+        text += f" (raise Max bridges to {need} to see them)"
+    return text
+
+
 def _keep(hit: dict, populated_ly: tuple[float, float]) -> bool:
     if not is_truly_unclaimed(hit):
         return False

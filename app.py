@@ -57,6 +57,7 @@ PURPOSE_DETAIL_LIMIT = 100  # ...when a purpose is chosen (fit needs full data)
 ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
 ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
 EDGE_HOP_LY = 14.9       # hops at least this long are flagged to check in-game
+MAX_BRIDGES_LIMIT = 10   # the most bridges a search may plan
 RECHECK_LIMIT = 30       # top-N results re-checked against Spansh's live records
 
 
@@ -126,6 +127,7 @@ class App(tk.Tk):
         self.result_max_bridges = 0
         self.result_purpose = purposes.NONE_KEY
         self.hidden = (0, 0)                                # (didn't fit, not checked)
+        self.past_limit = ""    # bridge searches: systems one bridge further out
         # Candidates a must-have still needs checked in full data, for Check
         # more: {"hits", "pop_names", "picks", "purpose", "hide_unfit"}.
         self._more: dict | None = None
@@ -365,7 +367,7 @@ class App(tk.Tk):
 
         self.bridges_box = self._field(row, "MAX BRIDGES")
         self.max_bridges_var = tk.StringVar(value="3")
-        self.max_bridges_spin = ttk.Spinbox(self.bridges_box, from_=1, to=10,
+        self.max_bridges_spin = ttk.Spinbox(self.bridges_box, from_=1, to=MAX_BRIDGES_LIMIT,
                                             textvariable=self.max_bridges_var, width=4)
         self.max_bridges_spin.pack()
 
@@ -905,6 +907,7 @@ class App(tk.Tk):
         self.result_max_bridges = max_bridges
         self.result_purpose = purpose
         self.hidden = (0, 0)
+        self.past_limit = ""
         self._set_more(None)
         self._sort_state = ("score", True)
         self.query = self._settings()
@@ -1179,6 +1182,18 @@ class App(tk.Tk):
             if self.cancel_event.is_set():
                 q.put(("done", "Search cancelled."))
                 return
+            further = None
+            if bridge and anchor is None:
+                # Systems left out only for needing one more bridge, so a
+                # system 1 LY too far isn't silently missing.
+                try:
+                    further = spansh.count_one_bridge_further(
+                        ref, radius, min_bodies, max_bodies, max_bridges, names,
+                        features.system_filters(picks))
+                except Exception:
+                    further = None   # only a note: never fail the search over it
+                q.put(("past_limit", spansh.past_limit_text(further, max_bridges,
+                                                            MAX_BRIDGES_LIMIT)))
             if not hits:
                 more = " or raise max bridges" if bridge else ""
                 also = (" with " + " + ".join(features.SHORT[k] for k in sys_picks)
@@ -1200,6 +1215,10 @@ class App(tk.Tk):
                                        f"untick a must-have{more}; a wider radius won't find "
                                        f"more around {ref}."))
                     return
+                past = spansh.past_limit_text(further, max_bridges, MAX_BRIDGES_LIMIT,
+                                              more=False)
+                if past:
+                    extra += f" {past[0].upper()}{past[1:]}."
                 q.put(("done", f"{note}No systems matched.{extra} Widen the radius, lower min "
                                f"bodies, untick a must-have{more}."))
                 return
@@ -1670,6 +1689,9 @@ class App(tk.Tk):
                 elif kind == "hidden":
                     self.hidden = (msg[1], msg[2])
                     self._update_summary()
+                elif kind == "past_limit":
+                    self.past_limit = msg[1]
+                    self._update_summary()
                 elif kind == "more":
                     self._set_more(msg[1])
                 elif kind == "route_cancelled":
@@ -1910,6 +1932,8 @@ class App(tk.Tk):
         flagged = sum(1 for s in self.results.values() if self._is_flagged(s.id64))
         if flagged:
             parts.append(f"{flagged} flagged by you")
+        if self.result_mode == MODE_BRIDGE and self.past_limit:
+            parts.append(self.past_limit)
         unfit, unchecked = self.hidden
         if unfit or unchecked:
             parts.append(f"hidden: {unfit} didn't fit, {unchecked} not checked")
@@ -3374,6 +3398,7 @@ class App(tk.Tk):
         if self.result_purpose not in purposes.PURPOSES:
             self.result_purpose = purposes.NONE_KEY
         self.hidden = tuple(results.get("hidden", (0, 0)))  # type: ignore[assignment]
+        self.past_limit = ""
         self.query = results.get("query")
         self.searched_at = results.get("searched_at")
         sort = results.get("sort") or ["score", True]
