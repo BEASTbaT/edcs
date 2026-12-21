@@ -174,6 +174,11 @@ class PickResult:
                  [features.short_name(b, system) for b in got.get(k, [])])
                 for k in picks if k in features.PICKS]
 
+    def found_by(self) -> dict[str, list[str]]:
+        """System name -> the picks whose searches found it."""
+        return {name: list(dict.fromkeys(u.split("#")[0] for u in units))
+                for name, units in self.systems.items()}
+
 
 def _body_page(filters: dict, reference: str, radius: float, page: int) -> dict:
     """One page of a Spansh body search, slimmed to what EDCS reads (the
@@ -261,16 +266,23 @@ def _pages(count: int) -> int:
 
 def systems_with(picks: list[str], reference: str, radius: float,
                  cancel_event: threading.Event | None = None,
-                 progress=None) -> PickResult:
+                 progress=None, match_any: bool = False,
+                 _searches: list | None = None) -> PickResult:
     """Systems within ``radius`` of ``reference`` that have a body matching
     every body search of every pick (features.body_searches: most picks have
     one, some need two different bodies in the same system, and some need
     several matching bodies). The rarest search is paged through first; each
     other one is then searched only among the systems found so far (Spansh's
     body search takes a list of system names), unless paging through it
-    whole is cheaper. ``progress(done, total)`` counts requests."""
+    whole is cheaper. ``progress(done, total)`` counts requests.
+
+    With ``match_any`` a system needs only one pick: each pick is searched
+    on its own (its systems-search filters as body searches too) and the
+    systems found are pooled."""
+    if match_any:
+        return _systems_with_any(picks, reference, radius, cancel_event, progress)
     result = PickResult()
-    searches = features.body_searches(picks)
+    searches = _searches if _searches is not None else features.body_searches(picks)
     units = {unit: (filters, need) for unit, _key, filters, need in searches}
     rate = {unit: features.PICKS[key].likely for unit, key, _f, _n in searches
             if features.PICKS[key].confirm and features.PICKS[key].likely}
@@ -365,6 +377,37 @@ def systems_with(picks: list[str], reference: str, radius: float,
         systems = {name: {**got, unit: matched[name]}
                    for name, got in systems.items() if name in matched}
     result.systems = systems
+    return result
+
+
+def _systems_with_any(picks: list[str], reference: str, radius: float,
+                      cancel_event, progress) -> PickResult:
+    result = PickResult()
+    keys = list(dict.fromkeys(picks))
+    total = len(features.body_searches(keys, match_any=True))
+    offset = 0
+    for key in keys:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        searches = features.body_searches([key], match_any=True)
+        if not searches:
+            continue
+        seen = {"done": 0, "total": len(searches)}
+
+        def step(done: int, n: int, _seen=seen) -> None:
+            _seen["done"], _seen["total"] = done, n
+            if progress:
+                progress(offset + done, max(total, offset + n))
+
+        one = systems_with([key], reference, radius, cancel_event, step,
+                           _searches=searches)
+        offset += seen["done"]
+        total += max(0, seen["total"] - len(searches))
+        for name, units in one.systems.items():
+            result.systems.setdefault(name, {}).update(units)
+        for name, ev in one.evidence.items():
+            result.evidence[name] = result.evidence.get(name, 0.0) + ev
+        result.capped += one.capped
     return result
 
 

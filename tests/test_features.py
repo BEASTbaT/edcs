@@ -352,12 +352,13 @@ class SurfaceSlotScoreTest(unittest.TestCase):
         self.assertEqual((s.surface_slots, s.notable), (0, []))
 
 
-def fake_bodies(table):
+def fake_bodies(table, match_any=False):
     """A stand-in for spansh._body_page: ``table`` maps a body search (see
     features.body_searches) to a list of (system, body) pairs. Honours the
     system_name filter and paging."""
     calls = []
-    units = features.body_searches(list(table and [u.split("#")[0] for u in table]))
+    units = features.body_searches(list(table and [u.split("#")[0] for u in table]),
+                                   match_any)
 
     def page(filters, reference, radius, page_no):
         bare = {f: v for f, v in filters.items() if f != "system_name"}
@@ -435,6 +436,55 @@ class SystemsWithTest(unittest.TestCase):
         self.assertEqual(set(r.systems), {"Alpha"})
         self.assertEqual(r.found("Alpha", ["inside_rings"]),
                          [("Moon orbiting inside its planet's rings (WIP)", ["1 a"])])
+
+
+class MatchAnyTest(unittest.TestCase):
+    def test_every_pick_becomes_a_body_search(self):
+        self.assertEqual(features.split_picks(["icy", "elw"], match_any=True),
+                         ([], ["icy", "elw"]))
+        self.assertEqual(features.system_filters(["elw", "carbon"], match_any=True), [])
+        units = features.body_searches(["elw", "pink_ww"], match_any=True)
+        self.assertEqual([u for u, *_ in units], ["elw", "pink_ww", "pink_ww#1"])
+        self.assertEqual(units[0][2], {"subtype": {"value": ["Earth-like world"]}})
+
+    def test_joined(self):
+        self.assertEqual(features.joined(["icy", "metallic"]), "icy rings + metallic rings")
+        self.assertEqual(features.joined(["icy", "metallic"], True),
+                         "icy rings or metallic rings")
+
+    def test_union(self):
+        table = {"metallic": [("Alpha", "1"), ("Beta", "2")],
+                 "icy": [("Alpha", "3"), ("Gamma", "1")],
+                 "elw": [("Delta", "4")]}
+        page, _calls = fake_bodies(table, match_any=True)
+        with mock.patch.object(spansh, "_body_page", page):
+            r = spansh.systems_with(["icy", "metallic", "elw"], "Ref", 100, match_any=True)
+        self.assertEqual(set(r.systems), {"Alpha", "Beta", "Gamma", "Delta"})
+        self.assertEqual(r.found_by()["Alpha"], ["icy", "metallic"])
+        self.assertEqual(r.found_by()["Delta"], ["elw"])
+
+    def test_union_progress_counts_up(self):
+        table = {"metallic": [("Alpha", "1")], "icy": [("Beta", "3")]}
+        page, _calls = fake_bodies(table, match_any=True)
+        seen = []
+        with mock.patch.object(spansh, "_body_page", page):
+            spansh.systems_with(["icy", "metallic"], "Ref", 100, match_any=True,
+                                progress=lambda d, t: seen.append((d, t)))
+        self.assertEqual(seen, [(1, 2), (2, 2)])
+
+    def test_keep_confirmed_any(self):
+        hits = [{"name": "Alpha", "id64": 1}, {"name": "Beta", "id64": 2},
+                {"name": "Gamma", "id64": 3}]
+        dumps = {2: {"bodies": [body("2 a", sub="Rocky body")]},
+                 3: {"bodies": []}}
+        found_by = {"Alpha": ["elw", "touching_stars"], "Beta": ["touching_stars"],
+                    "Gamma": ["touching_stars"]}
+        kept, unchecked, lacking = features.keep_confirmed(
+            ["elw", "touching_stars"], hits, dumps, found_by)
+        # Alpha is settled by its Earth-like; Beta and Gamma's records lack
+        # the touching stars.
+        self.assertEqual([h["name"] for h in kept], ["Alpha"])
+        self.assertEqual((unchecked, lacking), (0, 2))
 
 
 class SystemsSearchPickTest(unittest.TestCase):

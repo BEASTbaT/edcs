@@ -817,29 +817,44 @@ def _keys(picks: list[str]) -> list[str]:
     return [k for k in dict.fromkeys(picks) if k in PICKS]
 
 
-def split_picks(picks: list[str]) -> tuple[list[str], list[str]]:
+def split_picks(picks: list[str], match_any: bool = False) -> tuple[list[str], list[str]]:
     """(picks the systems search alone can filter on, picks that need a body
-    search), in the order given."""
+    search), in the order given. With ``match_any`` every pick needs a body
+    search: the systems search can only ask for all of its filters at once."""
     keys = _keys(picks)
+    if match_any:
+        return [], keys
     return ([k for k in keys if PICKS[k].in_systems_search],
             [k for k in keys if not PICKS[k].in_systems_search])
 
 
-def system_filters(picks: list[str]) -> list[dict]:
-    """Entries for the systems search's "bodies" filter, for all picks."""
+def system_filters(picks: list[str], match_any: bool = False) -> list[dict]:
+    """Entries for the systems search's "bodies" filter, for all picks (none
+    with ``match_any``, see split_picks)."""
+    if match_any:
+        return []
     return [dict(f) for k in _keys(picks) for f in PICKS[k].systems]
 
 
-def body_searches(picks: list[str]) -> list[tuple[str, str, dict, int]]:
+def body_searches(picks: list[str], match_any: bool = False
+                  ) -> list[tuple[str, str, dict, int]]:
     """(unit, pick key, body-search filters, bodies needed) for every body a
-    system must have, one per body filter of each pick."""
+    system must have, one per body filter of each pick. With ``match_any``
+    a pick's systems-search filters become body searches too (Spansh's body
+    search takes the same subtype, type and distance filters)."""
     out = []
     for key in _keys(picks):
         pick = PICKS[key]
-        for i, filters in enumerate(pick.bodies):
-            out.append((key if i == 0 else f"{key}#{i}", key, filters,
+        filters = pick.bodies + (pick.systems if match_any else ())
+        for i, f in enumerate(filters):
+            out.append((key if i == 0 else f"{key}#{i}", key, f,
                         pick.min_count if i == 0 else 1))
     return out
+
+
+def joined(picks: list[str], match_any: bool = False) -> str:
+    """Short names of the picks for messages: "a + b", or "a or b"."""
+    return (" or " if match_any else " + ").join(SHORT[k] for k in _keys(picks))
 
 
 def confirmed_picks(picks: list[str]) -> list[str]:
@@ -870,20 +885,38 @@ def has_all(picks: list[str], system: str, bodies: list[dict]) -> bool:
     return all(names for _label, names in found_in(picks, system, bodies))
 
 
-def keep_confirmed(picks: list[str], hits: list[dict], dumps: dict[int, dict]
+def has_any(picks: list[str], system: str, bodies: list[dict]) -> bool:
+    """Whether a full system record shows at least one pick in ``picks``."""
+    return any(names for _label, names in found_in(picks, system, bodies))
+
+
+def keep_confirmed(picks: list[str], hits: list[dict], dumps: dict[int, dict],
+                   found_by: dict[str, list[str]] | None = None
                    ) -> tuple[list[dict], int, int]:
     """The search hits whose full record shows every pick that needs
     confirming, in order, with how many had no full record to check and how
-    many lacked a pick. Hits pass through untouched when no pick needs it."""
+    many lacked a pick. Hits pass through untouched when no pick needs it.
+
+    With ``found_by`` (system name -> the picks whose searches found it, for
+    "any one ticked") a hit needs only one of them: a pick that needs no
+    confirming settles it, otherwise its full record must show one."""
     confirm = confirmed_picks(picks)
     if not confirm:
         return list(hits), 0, 0
     kept, unchecked, lacking = [], 0, 0
     for hit in hits:
+        name = hit.get("name", "")
+        if found_by is not None:
+            keys = found_by.get(name) or _keys(picks)
+            need = [k for k in keys if k in confirm]
+            if len(need) < len(keys):
+                kept.append(hit)
+                continue
         dump = dumps.get(hit.get("id64"))
         if dump is None:
             unchecked += 1
-        elif has_all(confirm, hit.get("name", ""), dump.get("bodies", [])):
+        elif (has_any(need, name, dump.get("bodies", [])) if found_by is not None
+              else has_all(confirm, name, dump.get("bodies", []))):
             kept.append(hit)
         else:
             lacking += 1

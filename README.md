@@ -95,7 +95,10 @@ Know what you want in your system? Open **Must have** and tick it, for
 example an Earth-like world, a landable world with an atmosphere, metallic
 rings or a second star close to arrival. EDCS then only looks at systems that
 have everything you ticked, and the detail panel shows which bodies they are.
-It works with direct claims and bridge targets alike.
+To find systems that have any one of them instead, pick **Has any one ticked**
+at the top of the menu; the button then reads "Neon air or argon air", and the
+detail panel lists only the ones each system has. It works with direct claims
+and bridge targets alike.
 
 | Group | You can ask for |
 |---|---|

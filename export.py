@@ -104,7 +104,9 @@ def settings_rows(query: dict, summary: str = "", searched: str = "",
     if mode != "target":
         picks = [features.PICKS[k].label for k in query.get("picks") or []
                  if k in features.PICKS]
-        rows.append(("Must have", "; ".join(picks) or "Anything"))
+        any_one = query.get("picks_match") == "any" and len(picks) > 1
+        rows.append(("Must have", ("Any one of: " if any_one else "") + "; ".join(picks)
+                     or "Anything"))
     rows.append(("Results", " ".join(summary.split())))  # the app pads its dots
     return [(k, str(v)) for k, v in rows if str(v).strip()]
 

@@ -22,7 +22,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import requests
@@ -38,6 +38,7 @@ import features
 import mapview
 import neterrors
 import notesview
+import pickpanel
 import purposes
 import raven
 import scoring
@@ -57,7 +58,9 @@ PURPOSE_DETAIL_LIMIT = 100  # ...when a purpose is chosen (fit needs full data)
 ROUTE_PLAN_TARGET = 15   # bridge mode: plan until the top N have real routes
 ROUTE_PLAN_CAP = 40      # ...but never more than this many routes up front
 EDGE_HOP_LY = 14.9       # hops at least this long are flagged to check in-game
-MAX_BRIDGES_LIMIT = 10   # the most bridges a search may plan
+MAX_BRIDGES_LIMIT = 10
+# Must have: a system needs everything ticked, or any one of it.
+MATCH_ALL, MATCH_ANY = "all", "any"   # the most bridges a search may plan
 RECHECK_LIMIT = 30       # top-N results re-checked against Spansh's live records
 
 
@@ -399,27 +402,14 @@ class App(tk.Tk):
         # Must-have picks: only systems with every ticked body are searched.
         box = self._field(row2, "MUST HAVE")
         self.pick_vars = {key: tk.BooleanVar(value=False) for key in features.PICKS}
+        self.picks_match_var = tk.StringVar(value=MATCH_ALL)
         self.picks_btn = ttk.Menubutton(box, text="Anything", width=30,
                                         style="Small.TMenubutton")
-        menu = tk.Menu(self.picks_btn, tearoff=False, background=theme.SURFACE_2,
-                       foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
-                       activeforeground="#ffd9b3", selectcolor=theme.ACCENT,
-                       disabledforeground=theme.FAINT, borderwidth=0)
-        submenus: dict[str, tk.Menu] = {}
-        sizes = Counter(p.group for p in features.PICKS.values())
-        for key, pick in features.PICKS.items():
-            sub = menu if sizes[pick.group] == 1 else submenus.get(pick.group)
-            if sub is None:
-                sub = submenus[pick.group] = tk.Menu(
-                    menu, tearoff=False, background=theme.SURFACE_2, foreground=theme.TEXT,
-                    activebackground=theme.ACCENT_DIM, activeforeground="#ffd9b3",
-                    selectcolor=theme.ACCENT, borderwidth=0)
-                menu.add_cascade(label=pick.group, menu=sub)
-            sub.add_checkbutton(label=pick.label, variable=self.pick_vars[key],
-                                command=self._on_picks_change)
-        menu.add_separator()
-        menu.add_command(label="Clear all", command=self._clear_picks)
-        self.picks_btn["menu"] = menu
+        # A panel, not a menu: it stays open while several things are ticked.
+        self.picks_panel = pickpanel.PickPanel(
+            self.picks_btn, self.pick_vars, self.picks_match_var,
+            [(MATCH_ALL, "Has everything ticked"), (MATCH_ANY, "Has any one ticked")],
+            self._on_picks_change)
         self.picks_btn.pack(pady=(1, 0))
         self._list_fields.append((box, [self.picks_btn]))
 
@@ -765,21 +755,21 @@ class App(tk.Tk):
     def _picks(self) -> list[str]:
         return [k for k, var in self.pick_vars.items() if var.get()]
 
+    def _match_any(self) -> bool:
+        return self.picks_match_var.get() == MATCH_ANY
+
     def _on_picks_change(self) -> None:
         picks = self._picks()
         if not picks:
             text = "Anything"
         elif len(picks) <= 2:
-            text = " + ".join(features.SHORT[k] for k in picks)
+            text = features.joined(picks, self._match_any())
             text = text[0].upper() + text[1:]
+        elif self._match_any():
+            text = f"Any of {len(picks)} ({features.SHORT[picks[0]]}, …)"
         else:
             text = f"{len(picks)} things ({features.SHORT[picks[0]]}, …)"
         self.picks_btn.configure(text=text)
-
-    def _clear_picks(self) -> None:
-        for var in self.pick_vars.values():
-            var.set(False)
-        self._on_picks_change()
 
     def _on_columns_change(self) -> None:
         self.prefs["hidden_columns"] = [k for k, v in self._column_vars.items() if not v.get()]
@@ -891,8 +881,9 @@ class App(tk.Tk):
                            ref, radius, min_bodies, max_bodies, max_results,
                            self._picks(), mode, max_bridges, purpose,
                            self.hide_unfit_var.get(), self.as_colonised_var.get(),
+                           self._match_any(),
                            plan=self._search_plan(mode, max_results, purpose, max_bridges,
-                                                  self._picks()))
+                                                  self._picks(), self._match_any()))
 
     def _reset_results(self, mode: str, max_bridges: int, purpose: str) -> None:
         self.tree.delete(*self.tree.get_children())
@@ -1061,14 +1052,16 @@ class App(tk.Tk):
     def _more_worker(self, batch: list[dict], more: dict) -> None:
         q = self.msg_queue
         picks, purpose = more["picks"], more["purpose"]
-        wanted = " + ".join(features.SHORT[k] for k in features.confirmed_picks(picks))
+        found_by = more.get("found_by")
+        wanted = features.joined(features.confirmed_picks(picks), found_by is not None)
         try:
             q.put(("phase", "dumps", len(batch)))
             q.put(("status", f"Fetching full data for {len(batch)} more candidates"))
             dumps = spansh.fetch_dumps_parallel(
                 [h["id64"] for h in batch], cancel_event=self.cancel_event,
                 progress=lambda done, total: q.put(("progress", done, total)))
-            kept, _unchecked, _lacking = features.keep_confirmed(picks, batch, dumps)
+            kept, _unchecked, _lacking = features.keep_confirmed(picks, batch, dumps,
+                                                                 found_by)
             scored, hit_by_id, unfit = [], {}, 0
             for hit in kept:
                 score = self._score_one(hit, dumps[hit["id64"]], purpose,
@@ -1098,10 +1091,11 @@ class App(tk.Tk):
             q.put(("error", neterrors.message(exc)))
 
     def _search_plan(self, mode: str, max_results: int, purpose: str,
-                     max_bridges: int, picks: list[str]) -> list[tuple[str, float]]:
+                     max_bridges: int, picks: list[str],
+                     match_any: bool = False) -> list[tuple[str, float]]:
         limit = PURPOSE_DETAIL_LIMIT if purpose != purposes.NONE_KEY else DETAIL_FETCH_LIMIT
         plan = [("lookup", 1)]
-        searches = features.body_searches(picks)
+        searches = features.body_searches(picks, match_any)
         plan += [("picks", 2 * len(searches))] if searches else []
         plan += [("search", max_results), ("names", 1), ("dumps", min(limit, max_results)),
                  ("recheck", RECHECK_LIMIT)]
@@ -1113,7 +1107,8 @@ class App(tk.Tk):
     def _search_worker(self, ref: str, radius: float, min_bodies: int,
                        max_bodies: int, max_results: int, picks: list[str],
                        mode: str, max_bridges: int,
-                       purpose: str, hide_unfit: bool, as_colonised: bool = False) -> None:
+                       purpose: str, hide_unfit: bool, as_colonised: bool = False,
+                       match_any: bool = False) -> None:
         q = self.msg_queue
         bridge = mode == MODE_BRIDGE
         use_purpose = purpose != purposes.NONE_KEY
@@ -1145,27 +1140,31 @@ class App(tk.Tk):
             names = picked = None
             # Picks the systems search can filter on go into it directly;
             # the rest need a body search first, which yields system names.
-            sys_picks, body_picks = features.split_picks(picks)
+            sys_picks, body_picks = features.split_picks(picks, match_any)
+            sys_filters = features.system_filters(picks, match_any)
             if body_picks:
-                q.put(("phase", "picks", 2 * len(features.body_searches(body_picks))))
-                wanted = " + ".join(features.SHORT[k] for k in body_picks)
+                q.put(("phase", "picks",
+                       2 * len(features.body_searches(body_picks, match_any))))
+                wanted = features.joined(body_picks, match_any)
                 q.put(("status", f"Finding systems with: {wanted}"))
                 picked = spansh.systems_with(body_picks, ref, radius,
                                              cancel_event=self.cancel_event,
-                                             progress=progress)
+                                             progress=progress, match_any=match_any)
                 names = list(picked.systems)
                 if self.cancel_event.is_set():
                     q.put(("done", "Search cancelled."))
                     return
                 if not names:
-                    q.put(("done", f"No system within {radius:g} LY has all of: "
-                                   f"{wanted}. Widen the radius or untick a must-have."))
+                    q.put(("done", f"No system within {radius:g} LY has "
+                                   f"{'any' if match_any else 'all'} of: {wanted}. Widen "
+                                   f"the radius or {'tick another' if match_any else 'untick a'}"
+                                   f" must-have."))
                     return
                 have = "might have" if features.confirmed_picks(body_picks) else "have"
                 q.put(("status", f"{len(names)} systems {have} {wanted}. Checking which "
                                  f"are {noun}"))
             elif sys_picks:
-                wanted = " + ".join(features.SHORT[k] for k in sys_picks)
+                wanted = features.joined(sys_picks)
                 q.put(("status", f"Searching Spansh for {noun} near {ref} with: {wanted}"))
             else:
                 q.put(("status", f"Searching Spansh for {noun} near {ref}"))
@@ -1176,7 +1175,7 @@ class App(tk.Tk):
                 progress=progress,
                 populated_ly=(hop, hop * (max_bridges + 1)) if bridge else (0.0, hop),
                 names=names,
-                body_filters=features.system_filters(picks),
+                body_filters=sys_filters,
                 anchor=anchor,
             )
             if self.cancel_event.is_set():
@@ -1189,13 +1188,14 @@ class App(tk.Tk):
                 try:
                     further = spansh.count_one_bridge_further(
                         ref, radius, min_bodies, max_bodies, max_bridges, names,
-                        features.system_filters(picks))
+                        sys_filters)
                 except Exception:
                     further = None   # only a note: never fail the search over it
                 q.put(("past_limit", spansh.past_limit_text(further, max_bridges,
                                                             MAX_BRIDGES_LIMIT)))
             if not hits:
                 more = " or raise max bridges" if bridge else ""
+                loosen = "tick another must-have" if match_any and picks else "untick a must-have"
                 also = (" with " + " + ".join(features.SHORT[k] for k in sys_picks)
                         if sys_picks and names else "")
                 extra = (f" {len(names)} systems {have} {wanted}, but none of them "
@@ -1208,11 +1208,11 @@ class App(tk.Tk):
                         q.put(("done", f"No systems matched.{extra} Nothing within "
                                        f"{radius:g} LY of {ref} fits. Widen the radius (up "
                                        f"to {reach:g} LY counts here), lower min bodies, "
-                                       f"untick a must-have{more}."))
+                                       f"{loosen}{more}."))
                     else:
                         q.put(("done", f"No systems matched.{extra} Nothing within "
                                        f"{reach:g} LY of {ref} fits. Lower min bodies or "
-                                       f"untick a must-have{more}; a wider radius won't find "
+                                       f"{loosen}{more}; a wider radius won't find "
                                        f"more around {ref}."))
                     return
                 past = spansh.past_limit_text(further, max_bridges, MAX_BRIDGES_LIMIT,
@@ -1256,7 +1256,15 @@ class App(tk.Tk):
             # the searches found systems that might have them; keep the ones
             # whose full record shows them.
             confirm = features.confirmed_picks(picks)
-            later = [h for h in prelim if h["id64"] not in dumps] if confirm else []
+            found_by = picked.found_by() if match_any and picked else None
+            if found_by is not None:
+                # A system another pick already settles needs no full record.
+                prelim_kept, _u, _l = features.keep_confirmed(picks, prelim, {}, found_by)
+                settled = {h["id64"] for h in prelim_kept}
+            else:
+                settled = set()
+            later = ([h for h in prelim if h["id64"] not in dumps and h["id64"] not in settled]
+                     if confirm else [])
             # When every such must-have can be rated from the search results,
             # say how many of the unchecked candidates look likely.
             rated = bool(confirm and picked) and all(features.PICKS[k].likely for k in confirm)
@@ -1265,8 +1273,9 @@ class App(tk.Tk):
                       if rated else None)
             q.put(("more", {"hits": later, "pop_names": pop_names, "picks": picks,
                             "purpose": purpose, "hide_unfit": hide_unfit,
-                            "likely": likely} if later else None))
-            prelim, unconfirmed, lacking = features.keep_confirmed(picks, prelim, dumps)
+                            "likely": likely, "found_by": found_by} if later else None))
+            prelim, unconfirmed, lacking = features.keep_confirmed(picks, prelim, dumps,
+                                                                   found_by)
             for hit in prelim:
                 dump = dumps.get(hit["id64"])
                 score = scoring.score_system(hit, dump)
@@ -1276,6 +1285,8 @@ class App(tk.Tk):
                     score.picks_found = (
                         features.found_in(picks, score.name, dump.get("bodies", []))
                         if dump else self._picks_from_search(picks, score.name, hit, picked))
+                    if match_any:   # only the ones it has
+                        score.picks_found = [p for p in score.picks_found if p[1]]
                 if use_purpose:
                     fit = purposes.evaluate(purpose, dump) if dump else None
                     score.purpose = fit
@@ -1294,7 +1305,7 @@ class App(tk.Tk):
 
             summary = f"{len(hits)} candidates, {len(dumps)} fully scored"
             if confirm:
-                wanted = " + ".join(features.SHORT[k] for k in confirm)
+                wanted = features.joined(picks if match_any else confirm, match_any)
                 summary += f", {len(dumps) - lacking} have {wanted}"
                 if unconfirmed and likely is not None:
                     n_likely = len(likely)
@@ -1512,6 +1523,8 @@ class App(tk.Tk):
         picks = (self.query or {}).get("picks") or []
         if picks and dump and self.result_mode != MODE_TARGET:
             score.picks_found = features.found_in(picks, score.name, dump.get("bodies", []))
+            if (self.query or {}).get("picks_match") == MATCH_ANY:
+                score.picks_found = [p for p in score.picks_found if p[1]]
         if purpose != purposes.NONE_KEY:
             fit = purposes.evaluate(purpose, dump) if dump else None
             score.purpose = fit
@@ -3278,6 +3291,7 @@ class App(tk.Tk):
             "hide_unfit": self.hide_unfit_var.get(),
             "as_colonised": self.as_colonised_var.get(),
             "picks": self._picks(),
+            "picks_match": self.picks_match_var.get(),
         }
 
     def _apply_settings(self, cfg: dict) -> None:
@@ -3300,6 +3314,9 @@ class App(tk.Tk):
                      if cfg.get(old)]
         for key, var in self.pick_vars.items():
             var.set(key in picks)
+        # Always set: a save from before the choice meant everything ticked.
+        self.picks_match_var.set(MATCH_ANY if cfg.get("picks_match") == MATCH_ANY
+                                 else MATCH_ALL)
         self._on_picks_change()
         if cfg.get("mode") in (MODE_DIRECT, MODE_BRIDGE, MODE_TARGET):
             self.mode_var.set(cfg["mode"])
