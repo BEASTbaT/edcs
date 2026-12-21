@@ -57,6 +57,21 @@ class PickTest(unittest.TestCase):
         self.assertEqual(self.matches("anomalous"), ["B"])
         self.assertEqual(self.matches("binary"), ["B"])   # C is too far out
 
+    def test_air_picks(self):
+        self.assertEqual(self.matches("air_oxygen"), ["2"])
+        self.assertEqual(self.matches("helium_air"), ["4"])
+        self.assertEqual(self.matches("air_ammonia"), [])   # a mix, not ammonia air
+        self.assertEqual(self.matches("air_nitrogen"), [])  # the Earth-like isn't landable
+
+    def test_gas_of(self):
+        self.assertEqual(features.gas_of("Hot thin Sulphur dioxide"), "Sulphur dioxide")
+        self.assertEqual(features.gas_of("Thin Argon-rich"), "Argon")
+        self.assertEqual(features.gas_of("Thin Ammonia and Oxygen"), "Ammonia and Oxygen")
+        for gas, atmos in features.GAS_ATMOSPHERES.items():
+            self.assertTrue(atmos, gas)
+            self.assertIn(f"Thin {gas}" if gas != "Silicate vapour"
+                          else "Hot thin Silicate vapour", atmos)
+
     def test_filters_use_spansh_values(self):
         self.assertIn("Thin Oxygen", features.OXYGEN_OR_WATER)
         self.assertNotIn("Thin Ammonia and Oxygen", features.OXYGEN_OR_WATER)
@@ -69,7 +84,7 @@ class PickTest(unittest.TestCase):
     def test_found_in(self):
         found = features.found_in(["elw", "atmo", "nope"], SYS, BODIES)
         self.assertEqual(found, [("Earth-like world", ["1"]),
-                                 ("Landable world with an atmosphere", ["2", "4", "7"])])
+                                 ("Landable with any atmosphere", ["2", "4", "7"])])
 
 
 class BlackLavaTest(unittest.TestCase):

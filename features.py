@@ -96,7 +96,25 @@ WHITE_DWARFS = [s for s in STAR_SUBTYPES if "White Dwarf" in s]
 WOLF_RAYETS = [s for s in STAR_SUBTYPES if "Wolf-Rayet" in s]
 RINGABLE_STARS = [s for s in STAR_SUBTYPES if "Brown dwarf" not in s and "T Tauri" not in s]
 THICK_ATMOSPHERES = [a for a in ATMOSPHERES if "thick" in a.lower()]
-HELIUM_ATMOSPHERES = [a for a in ATMOSPHERES if "Helium" in a]
+
+
+def gas_of(atmosphere: str) -> str:
+    """The main gas of an atmosphere ("Hot thin Sulphur dioxide" -> "Sulphur
+    dioxide", "Thin Argon-rich" -> "Argon"); mixes keep their name."""
+    words = atmosphere.split()
+    while words and words[0].lower() in ("hot", "thick", "thin"):
+        words.pop(0)
+    gas = " ".join(words)
+    return gas[:-len("-rich")] if gas.endswith("-rich") else gas
+
+
+# The gases a landable world's air can have, from Spansh's landable bodies
+# (2026-12-21): only thin airs occur, and no landable has metallic vapour or
+# an ammonia-and-oxygen mix.
+LANDABLE_GASES = ["Ammonia", "Argon", "Carbon dioxide", "Helium", "Methane", "Neon",
+                  "Nitrogen", "Oxygen", "Silicate vapour", "Sulphur dioxide", "Water"]
+GAS_ATMOSPHERES = {g: [a for a in ATMOSPHERES if gas_of(a) == g] for g in LANDABLE_GASES}
+HELIUM_ATMOSPHERES = GAS_ATMOSPHERES["Helium"]
 LIFE_GIANTS = ["Gas giant with ammonia-based life", "Gas giant with water-based life"]
 HELIUM_GIANTS = ["Helium gas giant", "Helium-rich gas giant"]
 TERRAFORMING = ("Terraformable", "Terraforming", "Terraformed", "Candidate for terraforming")
@@ -605,6 +623,17 @@ def _star(key: str, label: str, subtypes: list[str], short: str | None = None) -
                 systems=(_subtypes(*subtypes),), sight=label)
 
 
+def _air(gas: str) -> "Pick":
+    """Landable world whose air is mostly one gas. Helium keeps its old key
+    and sight so saved searches and results read the same."""
+    key = "helium_air" if gas == "Helium" else "air_" + gas.lower().replace(" ", "_")
+    atmos = GAS_ATMOSPHERES[gas]
+    return Pick(key, f"Landable with {gas.lower()} air", "Atmospheres", f"{gas.lower()} air",
+                lambda b, ctx: _landable(b) and _atmo(b) in atmos,
+                bodies=({**_LANDABLE, "atmosphere": {"value": atmos}},),
+                sight="Helium-atmosphere landable" if gas == "Helium" else None)
+
+
 PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
     Pick("any_sight", "Any notable sight", "Sights", "a notable sight", _any_sight,
          confirm=True),
@@ -660,17 +689,14 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
          _subtype_is(*HELIUM_GIANTS), systems=(_subtypes(*HELIUM_GIANTS),),
          sight="Helium gas giant"),
 
-    Pick("atmo", "Landable world with an atmosphere", "Landable worlds", "atmosphere",
+    Pick("atmo", "Landable with any atmosphere", "Atmospheres", "atmosphere",
          lambda b, ctx: _landable(b) and bool(_atmo(b)),
          bodies=({**_LANDABLE, "atmosphere": {"value": ATMOSPHERES}},)),
-    Pick("o2h2o", "Landable world with oxygen or water air", "Landable worlds",
+    Pick("o2h2o", "Landable with oxygen or water air", "Atmospheres",
          "oxygen/water air", lambda b, ctx: _landable(b) and _atmo(b) in OXYGEN_OR_WATER,
          bodies=({**_LANDABLE, "atmosphere": {"value": OXYGEN_OR_WATER}},),
          sight="Oxygen or water air landable"),
-    Pick("helium_air", "Landable world with helium air", "Landable worlds", "helium air",
-         lambda b, ctx: _landable(b) and _atmo(b) in HELIUM_ATMOSPHERES,
-         bodies=({**_LANDABLE, "atmosphere": {"value": HELIUM_ATMOSPHERES}},),
-         sight="Helium-atmosphere landable"),
+    *(_air(gas) for gas in LANDABLE_GASES),
     Pick("ringed", "Landable world with its own rings", "Landable worlds", "ringed landable",
          lambda b, ctx: _landable(b) and bool(_ring_types(b)),
          bodies=({**_LANDABLE, **_RINGED},), sight="Ringed landable"),

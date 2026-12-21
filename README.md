@@ -102,7 +102,8 @@ It works with direct claims and bridge targets alike.
 | Any notable sight | Systems with at least one of the notable sights below |
 | Worlds | Earth-like, water or ammonia world; pink water world; three or more Earth-like worlds; six or more water worlds; an Earth-like world orbiting a planet; ringed Earth-like, water or ammonia world; terraformable metal-rich body; black lava world |
 | Gas giants | With life; water giant; helium or helium-rich gas giant |
-| Landable worlds | Any atmosphere, oxygen or water air, helium air, its own rings, volcanism, silicate vapour geysers, large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
+| Atmospheres | A landable world with any atmosphere; oxygen or water air; or air of one gas: ammonia, argon, carbon dioxide, helium, methane, neon, nitrogen, oxygen, silicate vapour, sulphur dioxide or water |
+| Landable worlds | Its own rings, volcanism, silicate vapour geysers, large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
 | Views from the surface | A huge planet fixed in the sky; a binary partner planet filling the sky; an Earth-like, water or ammonia world in the sky; a huge star; an orbit that dives close to its star; a moon inside its planet's rings or seeing them from above; a landable orbiting a neutron star, black hole or white dwarf |
 | Surface life | Brain trees, crystalline shards, sinuous tubers, anemones, Electricae |
 | Rings | Metallic or icy rings |
