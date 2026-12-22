@@ -18,6 +18,10 @@ from typing import Callable
 import features
 import theme
 
+# A thin orange outline on whatever has keyboard focus.
+FOCUS_RING = dict(highlightthickness=1, highlightcolor=theme.ACCENT,
+                  highlightbackground=theme.SURFACE_2)
+
 
 class PickPanel:
     def __init__(self, button: ttk.Menubutton, pick_vars: dict[str, tk.BooleanVar],
@@ -32,6 +36,7 @@ class PickPanel:
         self._group_labels: dict[str, tk.Label] = {}
         self._group_frames: dict[str, tk.Frame] = {}
         self._current = ""
+        self._group_checks: dict[str, list[tk.Widget]] = {}
         self._just_closed = False
         button.bind("<ButtonPress-1>", self._on_button, add=False)
         button.bind("<KeyPress-space>", self._on_button, add=False)
@@ -75,6 +80,7 @@ class PickPanel:
         top.bind("<Escape>", lambda _e: self.close())
         top.bind("<ButtonPress>", self._maybe_outside)
         top.focus_force()
+        self._group_labels[self._current].focus_set()   # keyboard starts at the groups
         try:
             top.grab_set()   # clicks elsewhere in the app arrive here, to close it
         except tk.TclError:
@@ -91,6 +97,7 @@ class PickPanel:
         top.destroy()
         self._group_labels.clear()
         self._group_frames.clear()
+        self._group_checks.clear()
         # The click that closed it may also land on the button: don't reopen.
         self._just_closed = True
         self.button.after(250, self._clear_just_closed)
@@ -128,25 +135,30 @@ class PickPanel:
         opts = dict(text=text, variable=var, anchor="w", background=theme.SURFACE_2,
                     foreground=theme.TEXT, activebackground=theme.HOVER,
                     activeforeground=theme.TEXT, selectcolor=theme.SURFACE,
-                    highlightthickness=0, borderwidth=0, padx=8, pady=3,
-                    command=self._changed)
+                    borderwidth=0, padx=8, pady=3, command=self._changed, **FOCUS_RING)
         opts.update(kw)
         return tk.Checkbutton(parent, **opts)
 
     def _build(self, body: tk.Frame) -> None:
+        heads: list[tk.Widget] = []   # the choices and single picks above the groups
         for value, text in self.choices:
-            tk.Radiobutton(body, text=text, value=value, variable=self.match_var,
-                           anchor="w", background=theme.SURFACE_2, foreground=theme.TEXT,
-                           activebackground=theme.HOVER, activeforeground=theme.TEXT,
-                           selectcolor=theme.SURFACE, highlightthickness=0, borderwidth=0,
-                           padx=8, pady=3, command=self._changed).pack(fill="x")
+            radio = tk.Radiobutton(body, text=text, value=value, variable=self.match_var,
+                                   anchor="w", background=theme.SURFACE_2,
+                                   foreground=theme.TEXT, activebackground=theme.HOVER,
+                                   activeforeground=theme.TEXT, selectcolor=theme.SURFACE,
+                                   borderwidth=0, padx=8, pady=3, command=self._changed,
+                                   **FOCUS_RING)
+            radio.pack(fill="x")
+            heads.append(radio)
         self._rule(body)
 
         groups: list[str] = []
         sizes = Counter(p.group for p in features.PICKS.values())
         for key, pick in features.PICKS.items():
             if sizes[pick.group] == 1:   # a group of one is a pick of its own
-                self._check(body, pick.label, self.pick_vars[key]).pack(fill="x")
+                check = self._check(body, pick.label, self.pick_vars[key])
+                check.pack(fill="x")
+                heads.append(check)
             elif pick.group not in groups:
                 groups.append(pick.group)
         self._rule(body)
@@ -160,18 +172,24 @@ class PickPanel:
         right.grid(row=0, column=2, sticky="nsew")
         for group in groups:
             lbl = tk.Label(left, text=group, anchor="w", background=theme.SURFACE_2,
-                           foreground=theme.TEXT, padx=10, pady=3, cursor="hand2")
+                           foreground=theme.TEXT, padx=10, pady=3, cursor="hand2",
+                           takefocus=1, **FOCUS_RING)
             lbl.pack(fill="x")
             lbl.bind("<Enter>", lambda _e, g=group: self._show(g))
             lbl.bind("<ButtonPress-1>", lambda _e, g=group: self._show(g))
             self._group_labels[group] = lbl
             frame = tk.Frame(right, background=theme.SURFACE_2)
             frame.grid(row=0, column=0, sticky="nsew")   # stacked: sized to the biggest
+            checks = []
             for key, pick in features.PICKS.items():
                 if pick.group == group:
-                    self._check(frame, pick.label, self.pick_vars[key]).pack(fill="x")
+                    check = self._check(frame, pick.label, self.pick_vars[key])
+                    check.pack(fill="x")
+                    checks.append(check)
             self._group_frames[group] = frame
+            self._group_checks[group] = checks
         self._rule(body)
+        self._keys(heads, groups)
 
         foot = tk.Frame(body, background=theme.SURFACE_2)
         foot.pack(fill="x", padx=6, pady=5)
@@ -182,6 +200,42 @@ class PickPanel:
         self._show(self._current if self._current in groups else groups[0])
         self._mark_groups()
 
+    # ------------------------------------------------------------- keyboard --
+    def _keys(self, heads: list[tk.Widget], groups: list[str]) -> None:
+        """Arrow keys, as in a menu: up and down within a column, right from
+        a group into its picks, left back out. Space ticks; Tab also works."""
+        labels = [self._group_labels[g] for g in groups]
+        # One highlight for mouse and keyboard: pointing at something moves
+        # the focus there, and whatever has focus shows the hover colour.
+        for w in heads + [c for g in groups for c in self._group_checks[g]]:
+            w.bind("<Enter>", lambda _e, w=w: w.focus_set(), add="+")
+            w.bind("<FocusIn>", lambda _e, w=w: w.configure(state="active"), add="+")
+            w.bind("<FocusOut>", lambda _e, w=w: w.configure(state="normal"), add="+")
+        for lbl in labels:
+            lbl.bind("<Enter>", lambda _e, w=lbl: w.focus_set(), add="+")
+
+        def column(widgets: list[tk.Widget], before=None, after=None) -> None:
+            for i, w in enumerate(widgets):
+                up = widgets[i - 1].focus_set if i else before
+                down = widgets[i + 1].focus_set if i + 1 < len(widgets) else after
+                if up:
+                    w.bind("<Up>", lambda _e, f=up: (f(), "break")[1])
+                if down:
+                    w.bind("<Down>", lambda _e, f=down: (f(), "break")[1])
+
+        column(heads, after=lambda: self._group_labels[self._current].focus_set())
+        column(labels, before=heads[-1].focus_set if heads else None)
+        for group, lbl in zip(groups, labels):
+            lbl.bind("<FocusIn>", lambda _e, g=group: self._show(g))
+            for key in ("<Right>", "<Return>", "<space>"):
+                lbl.bind(key, lambda _e, g=group: (self._group_checks[g][0].focus_set(),
+                                                   "break")[1])
+            checks = self._group_checks[group]
+            column(checks)
+            for check in checks:
+                check.bind("<Left>", lambda _e, w=lbl: (w.focus_set(), "break")[1])
+                check.bind("<Return>", lambda _e, w=check: (w.invoke(), "break")[1])
+
     @staticmethod
     def _rule(parent: tk.Widget) -> None:
         tk.Frame(parent, background=theme.BORDER, height=1).pack(fill="x", pady=2)
@@ -191,6 +245,9 @@ class PickPanel:
         self._group_frames[group].tkraise()
         for g, lbl in self._group_labels.items():
             lbl.configure(background=theme.ACCENT_DIM if g == group else theme.SURFACE_2)
+        for g, checks in self._group_checks.items():   # Tab skips the hidden groups
+            for check in checks:
+                check.configure(takefocus=1 if g == group else 0)
         self._mark_groups()
 
     def _mark_groups(self) -> None:

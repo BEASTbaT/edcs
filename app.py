@@ -72,6 +72,7 @@ def on_edge(hop_ly: float) -> bool:
 FLAG_MARK = "⚑ "   # shown before the name of a system the player flagged
 RAVEN_MARK = "⚠ "  # ...and of one with a published Raven Colonial nickname
 WATCH_MARK = "★ "  # ...and of one on the player's watchlist
+TOP_MARK = "♛ "    # before the score of the top 3, so it isn't told by colour alone
 COLONISED_MARK = " ◇"  # after a system only treated as colonised (Treat as colonised)
 
 COLUMNS = {
@@ -122,6 +123,8 @@ class App(tk.Tk):
         self._set_icon()
 
         self.results: dict[str, scoring.SystemScore] = {}
+
+        self._top_iids: set[str] = set()   # rows marked TOP_MARK
         self.hits: dict[str, dict] = {}                     # raw search hits by iid
         self.plans: dict[str, bridging.BridgePlan] = {}     # bridge mode routes
         self.planning: set[str] = set()                     # iids being planned now
@@ -524,7 +527,7 @@ class App(tk.Tk):
         colours = ttk.Frame(legend, style="Card.TFrame")
         colours.pack(fill="x")
         for colour, text in (
-                (theme.ACCENT, "Top 3 scores"),
+                (theme.ACCENT, "♛ Top 3 scores"),
                 (theme.WARN, "Someone else is claiming within 15 LY"),
                 (theme.FAINT, "Claimed, no route, or doesn't fit the purpose"),
                 (theme.BAD, "⚑ You flagged it unavailable")):
@@ -888,6 +891,7 @@ class App(tk.Tk):
     def _reset_results(self, mode: str, max_bridges: int, purpose: str) -> None:
         self.tree.delete(*self.tree.get_children())
         self.results.clear()
+        self._top_iids.clear()
         self.hits.clear()
         self.plans.clear()
         self._replaced.clear()
@@ -1146,7 +1150,10 @@ class App(tk.Tk):
                 q.put(("phase", "picks",
                        2 * len(features.body_searches(body_picks, match_any))))
                 wanted = features.joined(body_picks, match_any)
-                q.put(("status", f"Finding systems with: {wanted}"))
+                q.put(("status", f"Finding systems with: {wanted}"
+                       + (f" (searching each of the {len(body_picks)} on its own, so this "
+                          f"takes longer)"
+                          if match_any and len(body_picks) > 1 else "")))
                 picked = spansh.systems_with(body_picks, ref, radius,
                                              cancel_event=self.cancel_event,
                                              progress=progress, match_any=match_any)
@@ -1806,6 +1813,8 @@ class App(tk.Tk):
             score = "?"
         else:
             score = ("" if s.detailed else "~") + f"{s.score:.1f}"
+            if not full_route and iid in self._top_iids:   # the table only, not files
+                score = TOP_MARK + score
         pretend = self._as_colonised(iid)
         anchor = self._anchor() or {}
         direct = (f"claimable once {anchor.get('name', 'it')} is colonised" if pretend
@@ -2036,7 +2045,7 @@ class App(tk.Tk):
             return float(m.group(1)) if m else (0.0 if raw == "—" else float("-inf"))
         if key in NUMERIC_COLUMNS:
             try:
-                return float(raw.lstrip("≤~").replace(",", ""))
+                return float(raw.removeprefix(TOP_MARK).lstrip("≤~").replace(",", ""))
             except ValueError:
                 return float("-inf")  # "—" (no route) / "?" sink to the bottom
         return raw.lower()
@@ -2081,6 +2090,9 @@ class App(tk.Tk):
             if not s.detailed:
                 tags.append("estimate")
             self.tree.item(iid, tags=tags)
+            if ("top" in tags) != (iid in self._top_iids):
+                self._top_iids ^= {iid}
+                self.tree.item(iid, values=self._row_values(s))
         self._map_changed()
 
     # ------------------------------------------------------------- details --
@@ -3402,6 +3414,7 @@ class App(tk.Tk):
 
         self.tree.delete(*self.tree.get_children())
         self.results.clear()
+        self._top_iids.clear()
         self.hits.clear()
         self.planning.clear()
         self._nb_cache.clear()

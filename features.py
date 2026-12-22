@@ -293,11 +293,6 @@ def _ringed_parent(b: dict, ctx: _System) -> list[tuple[float, float]]:
             for r in (p or {}).get("rings") or [] if r.get("outerRadius")]
 
 
-def _inside_rings(b: dict, ctx: _System) -> bool:
-    orbit = (b.get("semiMajorAxis") or 0) * AU_KM
-    return any(inner <= orbit <= outer for inner, outer in _ringed_parent(b, ctx))
-
-
 def _rings_from_above(b: dict, ctx: _System) -> bool:
     rings = _ringed_parent(b, ctx)
     if not rings:
@@ -383,7 +378,7 @@ def _any_sight(b: dict, ctx: _System) -> bool:
 @dataclass(frozen=True)
 class View:
     """Something seen from a landable body's surface. ``kind`` is one of
-    planet, partner, star, exotic, inside_rings, rings_above, own_rings,
+    planet, partner, star, exotic, rings_above, own_rings,
     air, life, skims; ``what`` is the subtype (or kind of star) seen."""
     kind: str
     text: str
@@ -399,7 +394,7 @@ class View:
 # Views not yet checked in game (labelled WIP). Checked 2026-12-14/15: a
 # planet fixed in the sky (Synuefe OU-M d8-102 4 a a, 58°) and pink water
 # worlds (Synuefe NU-M d8-21 3, Synuefe UY-N b40-7 B 4).
-UNCHECKED_VIEWS = {"partner", "star", "exotic", "inside_rings", "rings_above", "skims"}
+UNCHECKED_VIEWS = {"partner", "star", "exotic", "rings_above", "skims"}
 
 
 def _star_name(star: dict) -> str:
@@ -441,9 +436,7 @@ def surface_views(b: dict, ctx: _System) -> list[View]:
     exotic = _exotic_host(b, ctx)
     if exotic:
         out.append(View("exotic", f"orbits a {exotic}", exotic))
-    if _inside_rings(b, ctx):
-        out.append(View("inside_rings", "orbits inside its planet's rings"))
-    elif _rings_from_above(b, ctx):
+    if _rings_from_above(b, ctx):
         out.append(View("rings_above", "sees its planet's rings from above"))
     if _ring_types(b):
         out.append(View("own_rings", "its own rings arc across the sky"))
@@ -563,15 +556,11 @@ def _likely_star(b: dict) -> float:
     return 1.0 if deg >= 15 else 0.3 if deg >= 6 else 0.05
 
 
-def _likely_ring_moon(tilted: bool) -> Callable[[dict], float]:
-    def rate(b: dict) -> float:
-        if _first_parent(b).get("type") != "Planet":
-            return 0.0
-        if not tilted:
-            return 1.0
-        inc = abs(b.get("orbital_inclination") or 0) % 180
-        return 1.0 if abs(90 - abs(90 - inc)) >= RING_VIEW_TILT_DEG else 0.1
-    return rate
+def _likely_rings_above(b: dict) -> float:
+    if _first_parent(b).get("type") != "Planet":
+        return 0.0
+    inc = abs(b.get("orbital_inclination") or 0) % 180
+    return 1.0 if abs(90 - abs(90 - inc)) >= RING_VIEW_TILT_DEG else 0.1
 
 
 def _likely_nested(b: dict) -> float:
@@ -742,13 +731,10 @@ PICKS: "OrderedDict[str, Pick]" = OrderedDict((p.key, p) for p in (
          "Views from the surface", "skims its star", _skims_star,
          bodies=({**_LANDABLE, "orbital_eccentricity": _range(0.8, 1)},), confirm=True,
          sight="Landable that skims its star", likely=_likely_star, wip=True),
-    Pick("inside_rings", "Moon orbiting inside its planet's rings", "Views from the surface",
-         "moon inside rings", _inside_rings, bodies=(_NEAR_RINGS, _RINGED), confirm=True,
-         sight="Moon inside its planet's rings", likely=_likely_ring_moon(False), wip=True),
     Pick("rings_above", "Rings seen from above (tilted moon near the rings)",
          "Views from the surface", "rings from above", _rings_from_above,
          bodies=(_NEAR_RINGS, _RINGED), confirm=True, sight="Rings seen from above",
-         likely=_likely_ring_moon(True), wip=True),
+         likely=_likely_rings_above, wip=True),
     Pick("exotic_host", "Landable orbiting a neutron star, black hole or white dwarf",
          "Views from the surface", "exotic star overhead", _exotic_host,
          systems=(_subtypes(*BLACK_HOLES, "Neutron Star", *WHITE_DWARFS),), confirm=True,

@@ -107,7 +107,7 @@ and bridge targets alike.
 | Gas giants | With life; water giant; helium or helium-rich gas giant |
 | Atmospheres | A landable world with any atmosphere; oxygen or water air; or air of one gas: ammonia, argon, carbon dioxide, helium, methane, neon, nitrogen, oxygen, silicate vapour, sulphur dioxide or water |
 | Landable worlds | Its own rings, volcanism, silicate vapour geysers, large (6,000 km radius or more), tiny (under 190 km), a day under 2.6 hours |
-| Views from the surface | A huge planet fixed in the sky; a binary partner planet filling the sky; an Earth-like, water or ammonia world in the sky; a huge star; an orbit that dives close to its star; a moon inside its planet's rings or seeing them from above; a landable orbiting a neutron star, black hole or white dwarf |
+| Views from the surface | A huge planet fixed in the sky; a binary partner planet filling the sky; an Earth-like, water or ammonia world in the sky; a huge star; an orbit that dives close to its star; a moon seeing its planet's rings from above; a landable orbiting a neutron star, black hole or white dwarf |
 | Surface life | Brain trees, crystalline shards, sinuous tubers, anemones, Electricae |
 | Rings | Metallic or icy rings |
 | Stars | Any exotic star, or a black hole, neutron star, white dwarf or Wolf-Rayet star; carbon star; giant or supergiant; ringed star; two stars nearly touching; a second star within 500 Ls of arrival |
@@ -149,8 +149,7 @@ region.
   - an Earth-like, water or ammonia world in the sky;
   - a huge star (20° or more);
   - a landable whose orbit dives close to its star;
-  - a moon orbiting inside its planet's rings, or tilted enough to see the
-    rings from above;
+  - a moon tilted enough to see its planet's rings from above;
   - a landable orbiting a neutron star, black hole or white dwarf.
 - **Surface life:** brain trees, crystalline shards, sinuous tubers,
   anemones and Electricae, when they have been scanned.
@@ -182,7 +181,7 @@ particular kind of colony, not just general value:
 | High population | An Earth-like or water world for a big Tier 3 port |
 | Tourism | Black holes, neutron stars, white dwarfs and showpiece worlds |
 | Exobiology / science | Landable worlds rich in biological signals |
-| Scenic home base (WIP) | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from inside or above, a huge star, a black hole or neutron star overhead. Also the sky behind the system: inside or just outside a nebula's region (Pleiades, Witch Head, the Snake and Pipe dark clouds and about 50 more), near the galactic core, or far above the galactic plane. Passes from about a 30° planet fixed in the sky, or from well inside a nebula's region; the system's other sights add to the score |
+| Scenic home base (WIP) | A landable port site with the best view from its surface: a planet filling the sky (more if it never moves, or is an Earth-like, water or ammonia world), rings seen from above, a huge star, a black hole or neutron star overhead. Also the sky behind the system: inside or just outside a nebula's region (Pleiades, Witch Head, the Snake and Pipe dark clouds and about 50 more), near the galactic core, or far above the galactic plane. Passes from about a 30° planet fixed in the sky, or from well inside a nebula's region; the system's other sights add to the score |
 
 Each system gets a fit score out of 100 and a clear pass or fail on what the
 purpose really needs. The detail panel shows which body would do which job,
@@ -227,9 +226,11 @@ what Raven will show and why.
 - **A full score breakdown** showing exactly why a system ranked where it did.
 - **Plan bridge** plans or re-plans a route to the selected system with
   whatever Max bridges is set to, handy when a route came back empty.
-- **A colour key** under the results: orange for the top three, yellow when
-  someone else is claiming nearby, grey for claimed or unreachable systems,
-  red for systems you flagged.
+- **A colour key** under the results: orange with a ♛ before the score for the
+  top three, yellow when someone else is claiming nearby, grey for claimed or
+  unreachable systems, red for systems you flagged. Each also has a mark, so
+  colour isn't the only clue; on the map, the top three wear a ♛ and grey
+  systems are hollow.
 - **⚑ Unavailable** marks the selected systems as not claimable when the
   game refuses a claim but Spansh shows no reason. Flagged systems stay in
   your results, shown in red with a ⚑ before the name. The bridge planner

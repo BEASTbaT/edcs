@@ -545,9 +545,14 @@ class MapWindow(tk.Toplevel):
             if p.style == "race":
                 c.create_oval(sx - r - 3 * px, sy - r - 3 * px, sx + r + 3 * px,
                               sy + r + 3 * px, outline=theme.WARN, width=1)
-            c.create_oval(sx - r, sy - r, sx + r, sy + r, fill=fill, outline=fill)
-            if p.style == "flagged":
-                c.create_text(sx + r + 2 * px, sy - r - 2 * px, text="⚑", fill=theme.BAD,
+            # Shapes as well as colours: dimmed systems are hollow, the top
+            # results wear a crown, flagged ones a flag.
+            c.create_oval(sx - r, sy - r, sx + r, sy + r,
+                          fill="" if p.style == "dim" else fill, outline=fill,
+                          width=2 if p.style == "dim" else 1)
+            if p.style in ("flagged", "top"):
+                c.create_text(sx + r + 2 * px, sy - r - 2 * px,
+                              text="⚑" if p.style == "flagged" else "♛", fill=fill,
                               font=self.fonts.small, anchor="sw")
             if p.key in selected:
                 rr = r + 6 * px
@@ -949,6 +954,16 @@ class MapWindow(tk.Toplevel):
                           outline=theme.WARN)
             return None, 2 * r + 4 * px
 
+        def hollow(colour):
+            return lambda x, y: (c.create_oval(x, y - r, x + 2 * r, y + r,
+                                               outline=colour, width=2), 2 * r)
+
+        def top(x, y):
+            c.create_oval(x, y - r, x + 2 * r, y + r, fill=theme.ACCENT, outline=theme.ACCENT)
+            c.create_text(x + 2 * r + 1 * px, y, text="♛", fill=theme.ACCENT,
+                          font=self.fonts.small, anchor="w")
+            return None, 2 * r + 12 * px
+
         def flag(x, y):
             return c.create_text(x, y, text="⚑", fill=theme.BAD, font=self.fonts.small,
                                  anchor="w"), 9 * px
@@ -986,8 +1001,8 @@ class MapWindow(tk.Toplevel):
                              outline=theme.WARN, fill="", width=2)
             return None, 2 * h + 1
 
-        items = [(dot(theme.ACCENT), "Top 3"), (dot(theme.TEXT), "Result"),
-                 (dot(theme.FAINT), "Claimed, unreachable or unfit"),
+        items = [(top, "Top 3"), (dot(theme.TEXT), "Result"),
+                 (hollow(theme.FAINT), "Claimed, unreachable or unfit"),
                  (race, "Someone claiming near it"), (flag, "Flagged by you"),
                  (start, "Start"), (bridge, "Bridge (colour shows how good it is)"),
                  (ring(theme.ACCENT), "Target"), (edge, "Hop at the 15 LY limit: check in-game"),
@@ -996,7 +1011,8 @@ class MapWindow(tk.Toplevel):
                  (ring(theme.GOOD, (3, 2)), "Within 15 LY of the system under the pointer")]
         if self.explore:
             items = [(dot(theme.TEXT), "Unreported system"),
-                     (dot(theme.FAINT), "Visited, or reported since"), (start, "Reference"),
+                     (hollow(theme.FAINT), "Visited, or reported since"),
+                     (start, "Reference"),
                      (ring(theme.ACCENT), "Selected")]
         if not self.view.flat:
             items.append((drop, "Line down or up to the grid (level with the reference)"))

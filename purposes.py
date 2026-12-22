@@ -725,11 +725,11 @@ def eval_exobiology(m: SystemModel) -> PurposeFit:
 # A landable body for your main port with the best view from its surface,
 # using the same geometry as the sights (features.surface_views). Points per
 # thing seen; a planet, binary partner or star scores by how much sky it
-# fills. Galaxy-wide rarity sets the order: rings seen from inside or above
+# fills. Galaxy-wide rarity sets the order: rings seen from above
 # and stellar remnants are rarer than a big gas giant overhead. The sky behind
 # the system (a nearby nebula, the galactic core, height above the galactic
 # plane: sky.py) is the same from every body, so it scores once.
-SCENIC_POINTS = {"inside_rings": 20, "rings_above": 15, "own_rings": 10, "pink": 10,
+SCENIC_POINTS = {"rings_above": 15, "own_rings": 10, "pink": 10,
                  "skims": 5, "life": 4}
 SCENIC_WORLDS = {"Earth-like world": 15, "Water world": 10, "Ammonia world": 10}
 SCENIC_EXOTIC = {"black hole": 15, "neutron star": 10, "white dwarf": 8}
@@ -860,7 +860,7 @@ PURPOSES: dict[str, Purpose] = {p.key: p for p in (
             lambda t: _count(t, "hmc", "rb", "ib", "ri", "mrb")),
     Purpose("scenic", f"Scenic home base {features.WIP}",
             "A landable port site with a view: a planet filling the sky, rings seen "
-            "from inside or above, a huge or exotic star, an Earth-like world overhead. "
+            "from above, a huge or exotic star, an Earth-like world overhead. "
             "Other sights in the system count too.",
             eval_scenic,
             lambda t: (min(_count(t, "gg"), 3) * 2 + _count(t, "elw") * 4

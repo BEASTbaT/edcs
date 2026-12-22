@@ -176,7 +176,7 @@ def sky_body(body_id, name, sub="Rocky body", parents=(), **kw):
 STAR = {"Star": 0}
 SKY = [
     sky_body(0, "A", "K (Yellow-Orange) Star", solarRadius=0.8),
-    # A ringed giant: one tidally locked moon inside the rings, one tilted
+    # A ringed giant: one tidally locked moon close in, one tilted
     # moon outside them, and an Earth-like moon.
     sky_body(1, "1", "Class I gas giant", [STAR], radius=70_000, semiMajorAxis=1.0,
              rings=[{"type": "Icy", "innerRadius": 100_000e3, "outerRadius": 200_000e3}]),
@@ -220,7 +220,6 @@ class SkySightTest(unittest.TestCase):
     def test_sights(self):
         found = dict(features.notable(SYS, SKY))
         self.assertEqual(found["Huge planet fixed in the sky"], ["1 a (56°)"])
-        self.assertEqual(found["Moon inside its planet's rings (WIP)"], ["1 a"])
         self.assertEqual(found["Rings seen from above (WIP)"], ["1 b"])   # 150° folds to 30°
         self.assertEqual(found["Earth-like moon"], ["1 c"])
         self.assertEqual(found["Moon of a moon of a moon"], ["1 a a a"])
@@ -314,10 +313,10 @@ class OddSightTest(unittest.TestCase):
                 self.assertTrue(pick.bodies or pick.systems, key)
 
     def test_body_searches(self):
-        units = features.body_searches(["inside_rings", "many_elw", "elw"])
+        units = features.body_searches(["rings_above", "many_elw", "elw"])
         self.assertEqual([(u, k, n) for u, k, _f, n in units],
-                         [("inside_rings", "inside_rings", 1),
-                          ("inside_rings#1", "inside_rings", 1),
+                         [("rings_above", "rings_above", 1),
+                          ("rings_above#1", "rings_above", 1),
                           ("many_elw", "many_elw", 3)])
 
 
@@ -428,14 +427,14 @@ class SystemsWithTest(unittest.TestCase):
 
     def test_two_bodies_in_one_system(self):
         # A moon near rings needs a landable close orbit and a ringed body.
-        table = {"inside_rings": [("Alpha", "1 a"), ("Beta", "2 a")],
-                 "inside_rings#1": [("Alpha", "1"), ("Gamma", "1")]}
+        table = {"rings_above": [("Alpha", "1 a"), ("Beta", "2 a")],
+                 "rings_above#1": [("Alpha", "1"), ("Gamma", "1")]}
         page, _calls = fake_bodies(table)
         with mock.patch.object(spansh, "_body_page", page):
-            r = spansh.systems_with(["inside_rings"], "Ref", 100)
+            r = spansh.systems_with(["rings_above"], "Ref", 100)
         self.assertEqual(set(r.systems), {"Alpha"})
-        self.assertEqual(r.found("Alpha", ["inside_rings"]),
-                         [("Moon orbiting inside its planet's rings (WIP)", ["1 a"])])
+        self.assertEqual(r.found("Alpha", ["rings_above"]),
+                         [(features.PICKS["rings_above"].label, ["1 a"])])
 
 
 class MatchAnyTest(unittest.TestCase):
