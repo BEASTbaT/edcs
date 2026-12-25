@@ -44,9 +44,9 @@ today. EDCS removes everything you can't actually take: systems with
 stations, megaships, a controlling faction, a permit lock, or a claim
 already in progress. It also removes the systems the game keeps out of
 colonisation: Guardian and Thargoid sites, prison megaship systems, landmarks
-such as Jackson's Lighthouse, systems with a tourist beacon, and systems with
-a crashed ship, an abandoned settlement or another special surface site such
-as Jameson's crash site. Fleet
+such as Jackson's Lighthouse, systems with a generation ship or a tourist
+beacon, and systems with a crashed ship, an abandoned settlement or another
+special surface site such as Jameson's crash site. Fleet
 carriers don't count, since they move around and don't block claims. For each result it shows where to buy the claim and how
 far away that is.
 
@@ -444,6 +444,8 @@ EDCS stands on the work of the colonisation community:
   beacon list, plus any beacon players have logged on Spansh since.
 - The crashed ship sites, abandoned settlements and the beacons the wiki
   misses come from [eddb2](https://eddb2.io).
+- The generation ships were found in the EDDN archives of
+  [Elite Dangerous Galaxy Data](https://edgalaxydata.space).
 - Nebula positions were measured from the systems named after each nebula on
   Spansh.
 - Ground-slot estimates and the Raven comparisons follow

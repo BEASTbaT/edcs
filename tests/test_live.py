@@ -124,9 +124,9 @@ class ClaimProblemTest(unittest.TestCase):
         # Pegasi Sector MW-W b1-1 was claimable in game.
         self.assertTrue(spansh.is_truly_unclaimed({"name": "Pegasi Sector MW-W b1-1",
                                                    "population": 0}))
-        # Blocked in game with nothing on Spansh or eddb2 to explain it.
-        self.assertIn("checked in game", spansh.locked_by_game({"name": "HIP 114458",
-                                                                 "population": 0}))
+        # Blocked in game; its generation ship only shows as an FSS signal.
+        self.assertIn("generation ship Achlys", spansh.locked_by_game({"name": "HIP 114458",
+                                                                        "population": 0}))
 
     def test_site_landmarks(self):
         # Snake Sector GW-W c1-1: the abandoned Holloway Bioscience facility

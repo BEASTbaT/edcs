@@ -72,14 +72,8 @@ FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
 # Holloway Bioscience facility in Snake Sector GW-W c1-1 (SITE_LANDMARKS).
 LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid site system"}
 
-# Crashed ships, abandoned settlements and beacons from eddb2's lists are in
-# held_sites.py (see make_held_sites.py for the test behind it).
-# Systems the game showed as "Establishing a colony in this system is not
-# allowed" when checked, with nothing in Spansh or eddb2 to explain it.
-# Lower-case name -> date checked.
-CHECKED_BLOCKED = {
-    "hip 114458": "2026-12-24",
-}
+# Generation ships, crashed ships, abandoned settlements and beacons from
+# EDDN and eddb2 are in held_sites.py (see make_held_sites.py for the tests).
 
 # Codex landmarks (Spansh records them per body once a player has logged
 # them) that mark a site the game keeps out of colonisation, matched on the
@@ -96,8 +90,8 @@ CHECKED_BLOCKED = {
 #   1 / 7.4, and the spire sites (Thargoid Spire, Barnacle Matrix, Coral Root
 #   and Toughened Spear Roots, the same 45 systems) 0 / 32.6.
 # Left out until checked in game: Guardian ruins and Thargoid Scout
-# Shipwreck (too few claims nearby to tell), and landmark types the test had
-# no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
+# Shipwreck (too few claims nearby to tell; those eddb2 lists as crash sites
+# are in held_sites.py), and landmark types the test had no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
 _THARGOID = "a Thargoid site"
 # Tourist Beacon: every one of the 108 systems Spansh has this landmark in
 # is in beacons.py (2026-12-14); matched here for beacons added since.
@@ -143,8 +137,6 @@ def locked_by_game(record: dict) -> str:
     held = held_sites.held_site(name)
     if held:
         return f"it has {held}, which the game doesn't allow colonising"
-    if name.lower() in CHECKED_BLOCKED:
-        return "the game doesn't allow colonising it (checked in game)"
     if has_surface_site(record.get("name", "")):
         return ("it has a special surface site (such as a crash site), which the "
                 "game doesn't allow colonising")
