@@ -106,10 +106,27 @@ class ClaimProblemTest(unittest.TestCase):
             self.assertEqual(spansh.load_surface_sites("Sol", 100), 2)
         finally:
             spansh._body_page = original
-        rec = {"name": "hip 12099", "population": 0}
+        # HIP 12099 itself is in held_sites.py now, so check the other one.
+        rec = {"name": "hip 54181", "population": 0}
         self.assertIn("surface site", spansh.claim_problem(rec))
         self.assertFalse(spansh.is_truly_unclaimed(rec))
         self.assertTrue(spansh.is_truly_unclaimed({"name": "HIP 12100", "population": 0}))
+
+    def test_held_sites(self):
+        # All three were blocked in game (2026-12-24) with no site on Spansh;
+        # eddb2 lists a crashed ship in each.
+        for name, ship in (("HR 560", "Sidewinder on 2 c"),
+                           ("Arietis Sector KC-V c2-21", "Anaconda on 3"),
+                           ("Pegasi Sector PX-T b3-6", "Condor on B 2 a")):
+            rec = {"name": name, "population": 0}
+            self.assertIn(f"crashed {ship}", spansh.locked_by_game(rec))
+            self.assertFalse(spansh.is_truly_unclaimed(rec))
+        # Pegasi Sector MW-W b1-1 was claimable in game.
+        self.assertTrue(spansh.is_truly_unclaimed({"name": "Pegasi Sector MW-W b1-1",
+                                                   "population": 0}))
+        # Blocked in game with nothing on Spansh or eddb2 to explain it.
+        self.assertIn("checked in game", spansh.locked_by_game({"name": "HIP 114458",
+                                                                 "population": 0}))
 
     def test_site_landmarks(self):
         # Snake Sector GW-W c1-1: the abandoned Holloway Bioscience facility
