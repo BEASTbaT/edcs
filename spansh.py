@@ -20,7 +20,7 @@ import time
 import requests
 
 import beacons
-import held_sites
+import blocklist
 import dumpcache
 import features
 import version
@@ -72,8 +72,9 @@ FLEET_CARRIER_TYPES = ("Drake-Class Carrier",)
 # Holloway Bioscience facility in Snake Sector GW-W c1-1 (SITE_LANDMARKS).
 LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid site system"}
 
-# Generation ships, crashed ships, abandoned settlements and beacons from
-# EDDN and eddb2 are in held_sites.py (see make_held_sites.py for the tests).
+# Generation ships, listening posts, crashed ships, abandoned settlements and
+# beacons come from the downloaded list (blocklist.py; see make_blocklist.py
+# for the tests behind each).
 
 # Codex landmarks (Spansh records them per body once a player has logged
 # them) that mark a site the game keeps out of colonisation, matched on the
@@ -91,7 +92,7 @@ LOCKED_KINDS = {"Guardian": "a Guardian site system", "Thargoid": "a Thargoid si
 #   and Toughened Spear Roots, the same 45 systems) 0 / 32.6.
 # Left out until checked in game: Guardian ruins and Thargoid Scout
 # Shipwreck (too few claims nearby to tell; those eddb2 lists as crash sites
-# are in held_sites.py), and landmark types the test had no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
+# are in the downloaded list), and landmark types the test had no data for. Guardian-allegiance systems are blocked by LOCKED_KINDS anyway.
 _THARGOID = "a Thargoid site"
 # Tourist Beacon: every one of the 108 systems Spansh has this landmark in
 # is in beacons.py (2026-12-14); matched here for beacons added since.
@@ -134,7 +135,7 @@ def locked_by_game(record: dict) -> str:
         where = features.short_name(body, record.get("name", "")) if body else ""
         on = f" on {where}" if where else ""
         return f"it has {what}{on}, which the game doesn't allow colonising"
-    held = held_sites.held_site(name)
+    held = blocklist.held_site(name)
     if held:
         return f"it has {held}, which the game doesn't allow colonising"
     if has_surface_site(record.get("name", "")):

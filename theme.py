@@ -88,6 +88,7 @@ def apply(root: tk.Tk) -> Fonts:
     st.configure("TLabel", background=BG, foreground=TEXT)
     st.configure("Card.TLabel", background=SURFACE)
     st.configure("Muted.TLabel", background=BG, foreground=MUTED)
+    st.configure("Warn.TLabel", background=BG, foreground=ACCENT)
     st.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED)
     st.configure("Section.TLabel", background=SURFACE, foreground=FAINT, font=fonts.heading)
     st.configure("Title.TLabel", background=BG, foreground=ACCENT, font=fonts.title)

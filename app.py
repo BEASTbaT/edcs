@@ -28,6 +28,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import requests
 
 import about
+import blocklist
 import bridging
 import buildplan
 import dumpcache
@@ -174,6 +175,7 @@ class App(tk.Tk):
         self._raven_pending: set[int] = set() # systems queued for a Raven check
 
         self.prefs = state.load_prefs()
+        blocklist.load()   # bundled or last downloaded copy, before any search
         self._build_header()
         # Two pages share the window and swap with the switcher by the title:
         # colonisation (everything below the header) and exploration.
@@ -209,6 +211,76 @@ class App(tk.Tk):
         self._whats_new_check()
         threading.Thread(target=self._refresh_raven, daemon=True).start()
         threading.Thread(target=dumpcache.tidy, daemon=True).start()
+        self._blocklist_checking = False
+        self._start_blocklist_check()
+        self.after(60_000, self._blocklist_tick)
+
+    # ------------------------------------------------- blocked-systems list --
+    def _start_blocklist_check(self, manual: bool = False) -> None:
+        """Download the blocked-systems list in a thread: at start-up, every
+        few hours (_blocklist_tick) and from the Check now button."""
+        if self._blocklist_checking:
+            return
+        self._blocklist_checking = True
+        self._last_blocklist_check = time.monotonic()
+        self.blocklist_btn.state(["disabled"])
+        self.blocklist_var.set("Checking the blocked-systems list…")
+
+        def run() -> None:
+            try:
+                newer = blocklist.check()
+                self.msg_queue.put(("blocklist", manual, newer, ""))
+            except Exception as exc:
+                self.msg_queue.put(("blocklist", manual, False, neterrors.message(exc, "GitHub")))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _blocklist_tick(self) -> None:
+        """Once a minute: check again when the last check is CHECK_EVERY_S old,
+        and keep the "updated N days ago" text current."""
+        if time.monotonic() - self._last_blocklist_check >= blocklist.CHECK_EVERY_S:
+            self._start_blocklist_check()
+        elif not self._blocklist_checking:
+            self._show_blocklist_state()
+        self.after(60_000, self._blocklist_tick)
+
+    def _show_blocklist_state(self, error: str = "") -> None:
+        text = blocklist.describe()
+        if error:
+            text += " (couldn't check just now)"
+        self.blocklist_var.set(text)
+        self.blocklist_label.configure(
+            style="Warn.TLabel" if blocklist.is_stale() else "Muted.TLabel")
+
+    def _blocklist_done(self, manual: bool, newer: bool, error: str) -> None:
+        self._blocklist_checking = False
+        self.blocklist_btn.state(["!disabled"])
+        self._show_blocklist_state(error)
+        if manual:
+            if error:
+                messagebox.showinfo("Blocked-systems list", f"Couldn't check: {error}", parent=self)
+            else:
+                count = blocklist.status()["count"]
+                messagebox.showinfo("Blocked-systems list",
+                                    ("Downloaded a newer list" if newer else "The list is up to date")
+                                    + f": {count:,} systems the game won't let anyone colonise.",
+                                    parent=self)
+        if newer:
+            self._apply_blocklist()
+
+    def _apply_blocklist(self) -> None:
+        """A newer list arrived while results are showing: mark the systems on
+        it as blocked, the way a live re-check would, without a new search."""
+        marked = 0
+        for iid, s in list(self.results.items()):
+            what = blocklist.held_site(s.name)
+            if what and not s.claimed:
+                self._set_live(iid, f"it has {what}, which the game doesn't allow colonising",
+                               s.live_checked_at or "")
+                marked += 1
+        if marked:
+            self._status(f"Blocked-systems list updated: {marked} of these systems can't be "
+                         "colonised after all and are now greyed out.")
 
     def _refresh_raven(self) -> None:
         """Download Raven's nickname list if the saved one is two days old
@@ -251,6 +323,16 @@ class App(tk.Tk):
         self.page_btn.pack(side="left", padx=(12, 0), pady=(4, 0))
         self.subtitle_var = tk.StringVar()
         ttk.Label(left, textvariable=self.subtitle_var, style="Muted.TLabel").pack(anchor="w")
+        # How fresh the blocked-systems list is (blocklist.py), with a check.
+        fresh = ttk.Frame(left)
+        fresh.pack(anchor="w", pady=(2, 0))
+        self.blocklist_var = tk.StringVar(value=blocklist.describe())
+        self.blocklist_label = ttk.Label(fresh, textvariable=self.blocklist_var,
+                                         style="Warn.TLabel" if blocklist.is_stale() else "Muted.TLabel")
+        self.blocklist_label.pack(side="left")
+        self.blocklist_btn = ttk.Button(fresh, text="Check now", style="Small.TButton",
+                                        command=lambda: self._start_blocklist_check(manual=True))
+        self.blocklist_btn.pack(side="left", padx=(8, 0))
 
         self.mode_var = tk.StringVar(value=MODE_DIRECT)
         seg = self._mode_tabs = ttk.Frame(hdr)
@@ -1736,6 +1818,8 @@ class App(tk.Tk):
                     self._show_update(msg[1])
                 elif kind == "notice":
                     messagebox.showinfo(msg[1], msg[2], parent=self)
+                elif kind == "blocklist":
+                    self._blocklist_done(*msg[1:])
                 elif kind == "update_progress":
                     _, done, total = msg
                     self.progress["maximum"] = max(total, 1)

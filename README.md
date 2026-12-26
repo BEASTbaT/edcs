@@ -44,8 +44,8 @@ today. EDCS removes everything you can't actually take: systems with
 stations, megaships, a controlling faction, a permit lock, or a claim
 already in progress. It also removes the systems the game keeps out of
 colonisation: Guardian and Thargoid sites, prison megaship systems, landmarks
-such as Jackson's Lighthouse, systems with a generation ship or a tourist
-beacon, and systems with a crashed ship, an abandoned settlement or another
+such as Jackson's Lighthouse, systems with a generation ship, a listening post or a
+tourist beacon, and systems with a crashed ship, an abandoned settlement or another
 special surface site such as Jameson's crash site. Fleet
 carriers don't count, since they move around and don't block claims. For each result it shows where to buy the claim and how
 far away that is.
@@ -415,7 +415,10 @@ game files. It only talks to three services:
   hours.
 - **GitHub**, to ask at start-up whether a newer EDCS release exists, to
   download it if you choose to update, and once after an update to fetch
-  what's new in it. You can turn these off under **About**. See GitHub's
+  what's new in it. You can turn these off under **About**. EDCS also
+  downloads its list of systems the game won't let anyone colonise from
+  GitHub: at start-up, every six hours while it's open, and when you press
+  **Check now**. That is one small file and sends nothing. See GitHub's
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 Like any website, each sees your IP address and EDCS's version number. Links to
@@ -444,7 +447,7 @@ EDCS stands on the work of the colonisation community:
   beacon list, plus any beacon players have logged on Spansh since.
 - The crashed ship sites, abandoned settlements and the beacons the wiki
   misses come from [eddb2](https://eddb2.io).
-- The generation ships were found in the EDDN archives of
+- The generation ships and listening posts are found in the EDDN archives of
   [Elite Dangerous Galaxy Data](https://edgalaxydata.space).
 - Nebula positions were measured from the systems named after each nebula on
   Spansh.

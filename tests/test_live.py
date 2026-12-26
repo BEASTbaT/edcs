@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import blocklist  # noqa: E402
 import eta  # noqa: E402
 import spansh  # noqa: E402
 
@@ -106,27 +107,36 @@ class ClaimProblemTest(unittest.TestCase):
             self.assertEqual(spansh.load_surface_sites("Sol", 100), 2)
         finally:
             spansh._body_page = original
-        # HIP 12099 itself is in held_sites.py now, so check the other one.
+        # HIP 12099 is on the downloaded list too, so check the other one.
         rec = {"name": "hip 54181", "population": 0}
         self.assertIn("surface site", spansh.claim_problem(rec))
         self.assertFalse(spansh.is_truly_unclaimed(rec))
         self.assertTrue(spansh.is_truly_unclaimed({"name": "HIP 12100", "population": 0}))
 
-    def test_held_sites(self):
-        # All three were blocked in game (2026-12-24) with no site on Spansh;
-        # eddb2 lists a crashed ship in each.
-        for name, ship in (("HR 560", "Sidewinder on 2 c"),
-                           ("Arietis Sector KC-V c2-21", "Anaconda on 3"),
-                           ("Pegasi Sector PX-T b3-6", "Condor on B 2 a")):
-            rec = {"name": name, "population": 0}
-            self.assertIn(f"crashed {ship}", spansh.locked_by_game(rec))
-            self.assertFalse(spansh.is_truly_unclaimed(rec))
-        # Pegasi Sector MW-W b1-1 was claimable in game.
-        self.assertTrue(spansh.is_truly_unclaimed({"name": "Pegasi Sector MW-W b1-1",
-                                                   "population": 0}))
-        # Blocked in game; its generation ship only shows as an FSS signal.
-        self.assertIn("generation ship Achlys", spansh.locked_by_game({"name": "HIP 114458",
-                                                                        "population": 0}))
+    def test_downloaded_list(self):
+        # Shapes of real entries (make_blocklist.py, 2026-12-25). All four were
+        # blocked in game with nothing on Spansh to show why.
+        sample = {"format": 1, "generated": "9999-01-01T00:00:00Z",
+                  "eddn": {"hip 114458": "the generation ship Achlys",
+                           "hip 73773": "a listening post"},
+                  "eddb2": {"hr 560": "a crashed Sidewinder on 2 c",
+                            "arietis sector kc-v c2-21": "a crashed Anaconda on 3"}}
+        saved = (blocklist._systems, blocklist._generated)
+        blocklist._systems, blocklist._generated = {}, ""
+        try:
+            blocklist._use(sample)
+            for name, what in (("HIP 114458", "generation ship Achlys"),
+                               ("HIP 73773", "listening post"),
+                               ("HR 560", "crashed Sidewinder on 2 c"),
+                               ("Arietis Sector KC-V c2-21", "crashed Anaconda on 3")):
+                rec = {"name": name, "population": 0}
+                self.assertIn(what, spansh.locked_by_game(rec))
+                self.assertFalse(spansh.is_truly_unclaimed(rec))
+            # Pegasi Sector MW-W b1-1 was claimable in game.
+            self.assertTrue(spansh.is_truly_unclaimed({"name": "Pegasi Sector MW-W b1-1",
+                                                       "population": 0}))
+        finally:
+            blocklist._systems, blocklist._generated = saved
 
     def test_site_landmarks(self):
         # Snake Sector GW-W c1-1: the abandoned Holloway Bioscience facility

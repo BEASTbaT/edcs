@@ -1,0 +1,55 @@
+# Rebuilds the blocked-systems list every day and publishes it on the
+# "blocklist" release, which the app downloads (blocklist.py). The release
+# is a prerelease so the app's updater, which reads releases/latest, never
+# mistakes it for a new version.
+#
+# Needs the repository secret EDDB2_API_KEY (a free eddb2.io API key).
+name: Blocklist
+
+on:
+  schedule:
+    - cron: "40 3 * * *"     # EDDN's daily archive is out by about 01:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blocklist
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Fetch the last published list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p prev
+          # If the release exists the download must work: building without
+          # the old list would drop everything EDDN found before.
+          if gh release view blocklist -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download blocklist -R "$GITHUB_REPOSITORY" -p blocked_systems.json -D prev
+          fi
+      - name: Rebuild
+        env:
+          EDDB2_API_KEY: ${{ secrets.EDDB2_API_KEY }}
+        run: python make_blocklist.py blocked_systems.json --previous prev/blocked_systems.json --cache "$RUNNER_TEMP/eddn" --days 30
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view blocklist -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create blocklist -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --title "Blocked-systems list (data)" \
+              --notes "Data file EDCS downloads to hide systems the game won't let anyone colonise. Rebuilt daily. Not an app release."
+          fi
+          gh release upload blocklist blocked_systems.json -R "$GITHUB_REPOSITORY" --clobber
