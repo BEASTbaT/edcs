@@ -70,7 +70,7 @@ def parse(data: dict) -> tuple[dict[str, str], str]:
 
 def parse_claims(data: dict) -> dict[int, tuple[datetime.date, datetime.date]]:
     """id64 -> days a colonisation beacon was first and last seen. Lists from
-    before 1.8.0 have none."""
+    before 1.7.3 have none."""
     claims = {}
     part = data.get("claims")
     for id64, claim in (part.items() if isinstance(part, dict) else ()):
