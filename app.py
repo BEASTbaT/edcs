@@ -269,8 +269,9 @@ class App(tk.Tk):
             self._apply_blocklist()
 
     def _apply_blocklist(self) -> None:
-        """A newer list arrived while results are showing: mark the systems on
-        it as blocked, the way a live re-check would, without a new search."""
+        """Mark the results on the blocked-systems list as blocked, the way a
+        live re-check would, without a new search: when a newer list arrives
+        while they are showing, and when saved results are reopened."""
         marked = 0
         for iid, s in list(self.results.items()):
             what = blocklist.held_site(s.name)
@@ -3525,6 +3526,7 @@ class App(tk.Tk):
             self.tree.insert("", "end", iid=iid, values=self._row_values(s))
         self._resort()
         self._update_summary()
+        self._apply_blocklist()     # the list may have grown since these were saved
 
         selected = results.get("selected")
         if selected and self.tree.exists(selected):
