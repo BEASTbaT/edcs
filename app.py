@@ -70,6 +70,7 @@ def on_edge(hop_ly: float) -> bool:
     return round(hop_ly, 1) >= EDGE_HOP_LY
 
 
+MAYBE_MARK = "? "  # shown before the name of a system that may be claimed
 FLAG_MARK = "⚑ "   # shown before the name of a system the player flagged
 RAVEN_MARK = "⚠ "  # ...and of one with a published Raven Colonial nickname
 WATCH_MARK = "★ "  # ...and of one on the player's watchlist
@@ -215,7 +216,7 @@ class App(tk.Tk):
         self._start_blocklist_check()
         self.after(60_000, self._blocklist_tick)
 
-    # ------------------------------------------------- blocked-systems list --
+    # ------------------------------------------------- blocked and claimed --
     def _start_blocklist_check(self, manual: bool = False) -> None:
         """Download the blocked-systems list in a thread: at start-up, every
         few hours (_blocklist_tick) and from the Check now button."""
@@ -224,7 +225,7 @@ class App(tk.Tk):
         self._blocklist_checking = True
         self._last_blocklist_check = time.monotonic()
         self.blocklist_btn.state(["disabled"])
-        self.blocklist_var.set("Checking the blocked-systems list…")
+        self.blocklist_var.set("Checking for newer blocked and claimed systems…")
 
         def run() -> None:
             try:
@@ -258,30 +259,35 @@ class App(tk.Tk):
         self._show_blocklist_state(error)
         if manual:
             if error:
-                messagebox.showinfo("Blocked-systems list", f"Couldn't check: {error}", parent=self)
+                messagebox.showinfo("Blocked and claimed systems", f"Couldn't check: {error}", parent=self)
             else:
-                count = blocklist.status()["count"]
-                messagebox.showinfo("Blocked-systems list",
+                state_now = blocklist.status()
+                messagebox.showinfo("Blocked and claimed systems",
                                     ("Downloaded a newer list" if newer else "The list is up to date")
-                                    + f": {count:,} systems the game won't let anyone colonise.",
+                                    + f": {state_now['count']:,} systems the game won't let anyone "
+                                    f"colonise and {state_now['claims']:,} recent claims.",
                                     parent=self)
         if newer:
             self._apply_blocklist()
+            self._redraw_rows()
 
     def _apply_blocklist(self) -> None:
-        """Mark the results on the blocked-systems list as blocked, the way a
+        """Mark results the downloaded list has as blocked or claimed, the way a
         live re-check would, without a new search: when a newer list arrives
         while they are showing, and when saved results are reopened."""
         marked = 0
         for iid, s in list(self.results.items()):
-            what = blocklist.held_site(s.name)
-            if what and not s.claimed:
-                self._set_live(iid, f"it has {what}, which the game doesn't allow colonising",
-                               s.live_checked_at or "")
+            if s.claimed:
+                continue
+            what, beacon = blocklist.held_site(s.name), blocklist.claim_seen(s.id64)
+            why = (f"it has {what}, which the game doesn't allow colonising" if what else
+                   f"someone has claimed it (colonisation beacon seen {beacon})" if beacon else "")
+            if why:
+                self._set_live(iid, why, s.live_checked_at or "")
                 marked += 1
         if marked:
-            self._status(f"Blocked-systems list updated: {marked} of these systems can't be "
-                         "colonised after all and are now greyed out.")
+            self._status(f"Newer list: {marked} of these systems are blocked or already "
+                         "claimed, and are now greyed out.")
 
     def _refresh_raven(self) -> None:
         """Download Raven's nickname list if the saved one is two days old
@@ -324,7 +330,7 @@ class App(tk.Tk):
         self.page_btn.pack(side="left", padx=(12, 0), pady=(4, 0))
         self.subtitle_var = tk.StringVar()
         ttk.Label(left, textvariable=self.subtitle_var, style="Muted.TLabel").pack(anchor="w")
-        # How fresh the blocked-systems list is (blocklist.py), with a check.
+        # How fresh the blocked and claimed list is (blocklist.py), with a check.
         fresh = ttk.Frame(left)
         fresh.pack(anchor="w", pady=(2, 0))
         self.blocklist_var = tk.StringVar(value=blocklist.describe())
@@ -626,6 +632,7 @@ class App(tk.Tk):
         self._toggle_link(colours, "Symbols", notes,
                           dict(fill="x", pady=(2, 0))).pack(side="right")
         for text, font in (
+                ("? May be claimed: check in game", self.fonts.small),
                 ("⚠ Raven Colonial shows a nickname, architect or structures: "
                  "a hint, not a claim", self.fonts.small),
                 ("Italic: search data only, no full record yet", self.fonts.italic)):
@@ -2122,7 +2129,7 @@ class App(tk.Tk):
                 return 99.0
             return int(m.group(2)) + (0.5 if m.group(1) else 0.0)
         if key == "name":
-            for mark in (FLAG_MARK, WATCH_MARK, RAVEN_MARK):
+            for mark in (FLAG_MARK, MAYBE_MARK, WATCH_MARK, RAVEN_MARK):
                 raw = raw.removeprefix(mark)
             return raw.lower()
         if key == "notable":  # "3 · ..." -> 3 kinds of sight; "—" none; "?" unknown
@@ -2325,12 +2332,19 @@ class App(tk.Tk):
                         "show a reason, so EDCS still lists it. The flag is only stored "
                         "on this computer; press Unflag to remove it.\n", "bad")
         self._raven_detail(s.id64)
+        maybe = blocklist.maybe_claimed(s.id64)
+        if maybe and not s.claimed:
+            self._write("MAY BE CLAIMED", "flag")
+            self._write(f"   A colonisation beacon was seen here on {maybe}. The claim may have "
+                        "run out since, so check the galaxy map before you fly out.\n", "bad")
         if s.claimed:
             self._write("NOT CLAIMABLE", "score")
             after = (" Its data is below for reference." if target
                      else " Pick another system.")
-            self._write(f"   {s.claimed[0].upper() + s.claimed[1:]}, according to Spansh's "
-                        f"live data{self._seen(s.live_checked_at)}.{after}\n", "bad")
+            listed = "colonisation beacon" in s.claimed or "doesn't allow" in s.claimed
+            source = "" if listed else (", according to Spansh's live data"
+                                        + self._seen(s.live_checked_at))
+            self._write(f"   {s.claimed[0].upper() + s.claimed[1:]}{source}.{after}\n", "bad")
         if s.claimed and not target:
             pass
         elif purpose_on and not s.purpose_checked:
@@ -3223,6 +3237,7 @@ class App(tk.Tk):
 
     def _name_marks(self, id64) -> str:
         return ((FLAG_MARK if self._is_flagged(id64) else "")
+                + (MAYBE_MARK if blocklist.maybe_claimed(id64) else "")
                 + (WATCH_MARK if str(id64) in self.watch["systems"] else "")
                 + (RAVEN_MARK if raven.has_activity(id64) else ""))
 

@@ -134,7 +134,7 @@ def ids_to_check(systems: dict[str, dict]) -> tuple[list[int], list[int]]:
 def live_reason(record: dict) -> str:
     """Why a live record says the system can't be claimed, or "". A claim in
     progress may well be the player's own (they're building this route)."""
-    if record.get("is_being_colonised"):
+    if record.get("is_being_colonised") or spansh.beacon_claim(record):
         return IN_PROGRESS
     return spansh.claim_problem(record)
 

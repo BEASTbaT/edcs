@@ -42,7 +42,9 @@ Linux. EDCS changes nothing else on your system.
 These are systems within 15 LY of inhabited space, so you can claim them
 today. EDCS removes everything you can't actually take: systems with
 stations, megaships, a controlling faction, a permit lock, or a claim
-already in progress. It also removes the systems the game keeps out of
+already in progress, including recent claims that Spansh doesn't show yet. A **?** before a name
+means the system may be claimed: a colonisation beacon was seen there in the past few weeks, so check
+the galaxy map before you fly out. It also removes the systems the game keeps out of
 colonisation: Guardian and Thargoid sites, prison megaship systems, landmarks
 such as Jackson's Lighthouse, systems with a generation ship, a listening post or a
 tourist beacon, and systems with a crashed ship, an abandoned settlement or another
@@ -416,8 +418,8 @@ game files. It only talks to three services:
 - **GitHub**, to ask at start-up whether a newer EDCS release exists, to
   download it if you choose to update, and once after an update to fetch
   what's new in it. You can turn these off under **About**. EDCS also
-  downloads its list of systems the game won't let anyone colonise from
-  GitHub: at start-up, every six hours while it's open, and when you press
+  downloads its list of systems that are recently claimed, or that the game
+  won't let anyone colonise, from GitHub: at start-up, every six hours while it's open, and when you press
   **Check now**. That is one small file and sends nothing. See GitHub's
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
@@ -447,7 +449,7 @@ EDCS stands on the work of the colonisation community:
   beacon list, plus any beacon players have logged on Spansh since.
 - The crashed ship sites, abandoned settlements and the beacons the wiki
   misses come from [eddb2](https://eddb2.io).
-- The generation ships and listening posts are found in the EDDN archives of
+- The recent claims, generation ships, listening posts and beacon signals are found in the EDDN archives of
   [Elite Dangerous Galaxy Data](https://edgalaxydata.space).
 - Nebula positions were measured from the systems named after each nebula on
   Spansh.

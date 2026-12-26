@@ -53,6 +53,8 @@ expect if the site made no difference:
   beacon on eddb2's list; Eol Prou IW-W e1-1110, without one, is claimable.
   So the habitat itself isn't used.
 
+The file also lists claims in progress that Spansh may not show (claims.py).
+
     python make_blocklist.py OUT.json [--previous PREV.json] [--days 365]
                              [--cache DIR] [--cached-only]
 
@@ -72,6 +74,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import claims
 import features
 import version
 
@@ -331,6 +334,7 @@ def build(previous: dict | None, days: int, cache: str, cached_only: bool) -> di
             eddn.pop(old, None)
             eddn[name] = what
             known[name.lower()] = name
+    claimed, claims_through = build_claims(previous or {}, last, cache, cached_only)
     try:
         eddb2 = eddb2_sites(_key())
     except Exception as exc:     # keep yesterday's rather than publish without them
@@ -342,7 +346,20 @@ def build(previous: dict | None, days: int, cache: str, cached_only: bool) -> di
         "eddn_through": through or since or "",
         "eddn": dict(sorted(eddn.items())),
         "eddb2": dict(sorted(eddb2.items())),
+        "claims_through": claims_through,
+        "claims": claimed,
     }
+
+
+def build_claims(previous: dict, last: datetime.date, cache: str, cached_only: bool) -> tuple[dict, str]:
+    """The previous file's claims brought up to date. Without any, it reads
+    far enough back to see most claims start."""
+    since = previous.get("claims_through") or ""
+    first = last - datetime.timedelta(days=claims.BACKFILL_DAYS - 1)
+    if since:
+        first = max(first, datetime.date.fromisoformat(since) + datetime.timedelta(days=1))
+    paths, through = read_days(_days(first, last), cache, cached_only) if first <= last else ([], "")
+    return claims.update(previous.get("claims") or {}, paths, through or since), through or since
 
 
 def main() -> None:
@@ -368,6 +385,7 @@ def main() -> None:
         json.dump(data, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     print(f"{len(data['eddn'])} systems from EDDN, {len(data['eddb2'])} from eddb2, "
+          f"{len(data['claims'])} claims through {data['claims_through']}, "
           f"EDDN read through {data['eddn_through']}: {args.out}")
 
 

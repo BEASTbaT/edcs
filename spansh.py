@@ -144,6 +144,15 @@ def locked_by_game(record: dict) -> str:
     return ""
 
 
+def beacon_claim(record: dict) -> str:
+    """The day a colonisation beacon was last seen in a system Spansh doesn't
+    show as claimed (see claims.py), or ""."""
+    if (record.get("is_colonised") or (record.get("population") or 0) > 0
+            or record.get("controlling_minor_faction") or record.get("minor_faction_presences")):
+        return ""
+    return blocklist.claim_seen(record.get("id64"))
+
+
 def is_truly_unclaimed(hit: dict) -> bool:
     """Population 0 alone misses systems that host megaships, installations
     or a controlling faction (e.g. 21 Eridani). Reject those, plus anything
@@ -154,7 +163,7 @@ def is_truly_unclaimed(hit: dict) -> bool:
         return False
     if hit.get("controlling_minor_faction") or hit.get("minor_faction_presences"):
         return False
-    if locked_by_game(hit):
+    if locked_by_game(hit) or beacon_claim(hit):
         return False
     return all(s.get("type") in FLEET_CARRIER_TYPES for s in hit.get("stations") or [])
 
@@ -1043,6 +1052,9 @@ def claim_problem(record: dict) -> str:
     locked = locked_by_game(record)
     if locked:
         return locked
+    beacon = beacon_claim(record)
+    if beacon:
+        return f"someone has claimed it (colonisation beacon seen {beacon})"
     if any(s.get("type") not in FLEET_CARRIER_TYPES for s in record.get("stations") or []):
         return "it has a station"
     if record.get("needs_permit"):

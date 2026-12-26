@@ -227,7 +227,7 @@ def _competitors(target: dict, around: list[dict]) -> list[dict]:
             continue
         if (h.get("population") or 0) > 0:
             kind = "populated"
-        elif h.get("is_being_colonised"):
+        elif h.get("is_being_colonised") or spansh.beacon_claim(h):
             kind = "claim"
         else:
             continue
