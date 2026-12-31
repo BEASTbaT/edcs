@@ -23,6 +23,7 @@ from tkinter import filedialog, messagebox, ttk
 import export
 import mapview
 import neterrors
+from loading import LoadingCard, NoticeCard
 import spansh
 import state
 import theme
@@ -52,6 +53,12 @@ COLUMNS = {
 
 NOTE_VISITED = "Visited"
 NOTE_REPORTED = "Reported since"
+
+# How long the buttons' confirmation stays beside them.
+CONFIRM_MS = 6000
+
+NEXT_ORDER = ("“Visited, next” takes you to the nearest system you haven't visited, whichever "
+              "way the list is sorted, so each trip stays short.")
 
 ABOUT = ("Systems nobody running a tool like EDMC or EDDiscovery has reported arriving in: "
          "Spansh only knows them from routes plotted through them. Someone without those "
@@ -152,6 +159,9 @@ class ExplorePage(ttk.Frame):
         self._searched_at = 0.0
         self._export_dir = ""
         self._sort = ("distance", False)
+        self._hint = ""            # beside the buttons, for the selection
+        self._confirmed: tuple[tuple, str] | None = None   # shown instead: (selection, text)
+        self._confirm_job: str | None = None
         self._ref_xyz: tuple[float, float, float] | None = None
         self._map_win: mapview.MapWindow | None = None
         self._generation: object = object()
@@ -191,7 +201,13 @@ class ExplorePage(ttk.Frame):
         self.search_btn.pack(side="right", anchor="s", padx=(0, 6))
         about = ttk.Label(card, text=ABOUT, style="CardMuted.TLabel", justify="left")
         about.pack(fill="x", pady=(10, 0))
-        card.bind("<Configure>", lambda e: about.configure(wraplength=max(e.width - 30, 300)))
+        order = ttk.Label(card, text=NEXT_ORDER, style="CardMuted.TLabel", justify="left")
+        order.pack(fill="x", pady=(4, 0))
+
+        def wrap(event) -> None:
+            for label in (about, order):
+                label.configure(wraplength=max(event.width - 30, 300))
+        card.bind("<Configure>", wrap)
 
         results = ttk.Frame(self, style="Card.TFrame", padding=(10, 8, 10, 10))
         results.pack(fill="both", expand=True, padx=16, pady=(10, 0))
@@ -255,6 +271,8 @@ class ExplorePage(ttk.Frame):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
+        self.loading = LoadingCard(table, self.fonts)
+        self.notice = NoticeCard(self, table, self.fonts)
         self.tree.bind("<Control-c>", lambda _e: self.copy_names())
         self.tree.bind("<Double-1>", lambda _e: self.copy_names())
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
@@ -264,7 +282,9 @@ class ExplorePage(ttk.Frame):
                              activeforeground="#ffd9b3", borderwidth=0)
 
         bar = ttk.Frame(self, style="Status.TFrame", padding=(16, 5))
-        bar.pack(fill="x", pady=(10, 0))
+        # Placed before the results, so in a small window they shrink and the
+        # bar stays in sight.
+        bar.pack(side="bottom", fill="x", pady=(10, 0), before=results)
         self.status_var = tk.StringVar(
             value="Pick a reference system and radius, then hit Search.")
         self._on_select()
@@ -285,14 +305,16 @@ class ExplorePage(ttk.Frame):
             radius = float(self.radius_var.get())
             max_results = int(self.max_var.get())
         except ValueError:
-            self.status_var.set("Radius and results must be numbers.")
+            messagebox.showerror("Invalid input", "Radius and results must be numbers.",
+                                 parent=self)
             return
         if not ref:
-            self.status_var.set("Enter a reference system first.")
+            messagebox.showerror("Invalid input", "Enter a reference system first.",
+                                 parent=self)
             return
         if not 1 <= radius <= 1000 or not 1 <= max_results <= MAX_RESULTS:
-            self.status_var.set(f"Keep the radius between 1 and 1000 LY and the results "
-                                f"between 1 and {MAX_RESULTS}.")
+            messagebox.showerror("Invalid input", "Keep the radius between 1 and 1000 LY "
+                                 f"and the results between 1 and {MAX_RESULTS}.", parent=self)
             return
         self._query = {"reference": ref, "radius": radius, "max": max_results}
         self._cancel = threading.Event()
@@ -300,6 +322,9 @@ class ExplorePage(ttk.Frame):
         self.cancel_btn.configure(state="normal")
         self.progress.configure(maximum=max_results, value=0)
         self.status_var.set(f"Searching within {radius:g} LY of {ref}…")
+        self.notice.hide()
+        self.loading.set(self.status_var.get(), "", None)
+        self.loading.show(corner=bool(self.tree.get_children()))
         self._worker = threading.Thread(target=self._search, daemon=True,
                                         args=(ref, radius, max_results, self._cancel))
         self._worker.start()
@@ -310,12 +335,14 @@ class ExplorePage(ttk.Frame):
         def progress(done: int, total: int) -> None:
             self._q.put(("progress", done, total))
         try:
+            # Spansh rejects a reference name it doesn't know, or one typed in
+            # the wrong case, with a bare HTTP 400, so resolve it first.
+            r = spansh.find_system(ref)
+            if r["name"] != ref:
+                ref = r["name"]
+                self._q.put(("reference", ref))
+            ref_xyz = (r["x"], r["y"], r["z"]) if "x" in r else None   # for the map
             hits = spansh.search_unreported(ref, radius, max_results, cancel, progress)
-            try:   # for the map: where the reference is
-                r = spansh.find_system(ref)
-                ref_xyz = (r["x"], r["y"], r["z"]) if "x" in r else None
-            except Exception:
-                ref_xyz = None
             self._q.put(("done", hits, cancel.is_set(), ref_xyz))
         except spansh.SpanshError as exc:
             self._q.put(("error", str(exc)))
@@ -328,20 +355,29 @@ class ExplorePage(ttk.Frame):
                 msg = self._q.get_nowait()
                 if msg[0] == "progress":
                     self.progress.configure(maximum=max(msg[2], 1), value=msg[1])
+                    if self.loading.visible:
+                        self.loading.set(self.status_var.get(), f"{msg[1]} of {msg[2]}",
+                                         msg[1] / max(msg[2], 1))
+                elif msg[0] == "reference":
+                    self.ref_var.set(msg[1])
+                    self._query["reference"] = msg[1]
                 elif msg[0] == "done":
                     self._ref_xyz = msg[3]
                     self._show(msg[1], msg[2])
                 elif msg[0] == "checked":
                     self._checked(msg[1], msg[2], msg[3])
                 elif msg[0] == "error":
+                    what = "Search failed" if self.loading.visible else "Check failed"
                     self._idle()
                     self.status_var.set(msg[1])
+                    messagebox.showerror(what, msg[1], parent=self)
         except queue.Empty:
             pass
         if self.busy() or not self._q.empty():
             self.after(100, self._poll)
 
     def _idle(self) -> None:
+        self.loading.hide()
         self.search_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled")
         self.progress.stop()
@@ -371,6 +407,9 @@ class ExplorePage(ttk.Frame):
         else:
             self.status_var.set(f"No unreported systems within {q['radius']:g} LY of "
                                 f"{q['reference']}. Try a bigger radius or another area.")
+        if not n:
+            self.notice.show("Search stopped" if cancelled else "Nothing to show",
+                             self.status_var.get())
 
     def _update_summary(self) -> None:
         if self.visited:
@@ -439,8 +478,9 @@ class ExplorePage(ttk.Frame):
             b.pack_forget()
         if not picked:
             self.pick_var.set("")
-            self.pick_hint.configure(text="Select a system to copy its name for the galaxy "
-                                          "map (or double-click it)." if self.hits else "")
+            self._hint = ("Select a system to copy its name for the galaxy map (or "
+                          "double-click it)." if self.hits else "")
+            self._show_hint()
             self._map_changed()
             return
         if len(picked) == 1:
@@ -459,8 +499,31 @@ class ExplorePage(ttk.Frame):
                                  else "Mark visited")
         for i, b in enumerate(shown):
             b.pack(side="left", padx=(10 if i == 0 else 2, 2), before=self.pick_hint)
-        self.pick_hint.configure(text=hint)
+        self._hint = hint
+        self._show_hint()
         self._map_changed()
+
+    def _confirm(self, text: str) -> None:
+        """Say beside the buttons what one just did, for a few seconds or
+        until something else is selected."""
+        self._confirmed = (self.tree.selection(), f"✓ {text}")
+        if self._confirm_job:
+            self.after_cancel(self._confirm_job)
+        self._confirm_job = self.after(CONFIRM_MS, self._confirm_over)
+        self._show_hint()
+
+    def _confirm_over(self) -> None:
+        self._confirm_job = self._confirmed = None
+        if self.tree.selection():
+            self._show_hint()
+
+    def _show_hint(self) -> None:
+        said = self._confirmed
+        if said and said[0] == self.tree.selection():
+            self.pick_hint.configure(text=said[1], foreground=theme.GOOD, font=self.fonts.bold)
+        else:
+            self.pick_hint.configure(text=self._hint, foreground=theme.MUTED,
+                                     font=self.fonts.small)
 
     def _row_menu(self, event) -> None:
         row = self.tree.identify_row(event.y)
@@ -553,6 +616,7 @@ class ExplorePage(ttk.Frame):
         self.clipboard_append("\n".join(h["name"] for h in picked))
         self.status_var.set(f"Copied “{picked[0]['name']}” to clipboard." if len(picked) == 1
                             else f"Copied {len(picked)} system names to clipboard.")
+        self._confirm("Copied" if len(picked) == 1 else f"Copied {len(picked)} names")
 
     def copy_trip(self) -> None:
         picked = [(i, self.hits[i]) for i in self.tree.selection() if i in self.hits]
@@ -571,6 +635,7 @@ class ExplorePage(ttk.Frame):
                else "")
         self.status_var.set(f"Copied a trip of {len(order)} systems, about {total:,.0f} LY"
                             f"{frm}. Plot them in the galaxy map one after another.")
+        self._confirm(f"Copied {len(order)} names, about {total:,.0f} LY{frm}")
 
     def toggle_visited(self) -> None:
         picked = [i for i in self.tree.selection() if i in self.hits]
@@ -619,6 +684,7 @@ class ExplorePage(ttk.Frame):
         done = f"Marked “{self.hits[here]['name']}” as visited."
         if nxt is None:
             self.status_var.set(done + " That was the last one in this list.")
+            self._confirm("Visited. That was the last one in this list.")
             return
         iid, ly = nxt
         self.tree.selection_set(iid)
@@ -628,6 +694,7 @@ class ExplorePage(ttk.Frame):
         self.clipboard_clear()
         self.clipboard_append(name)
         self.status_var.set(f"{done} Next: “{name}”, {ly:.1f} LY away, copied to clipboard.")
+        self._confirm(f"Copied, {ly:.1f} LY away")
 
     def clear_visited(self) -> None:
         n = len(self.visited)

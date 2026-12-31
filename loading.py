@@ -3,7 +3,8 @@
 """Loading card shown over the results table while a search runs: a
 spinner, what's happening, how far along it is and roughly how long is
 left. Centred while the table is empty; once rows arrive it shrinks to a
-corner so the results stay readable."""
+corner so the results stay readable. And the card that takes its place when
+the search found nothing to list."""
 
 from __future__ import annotations
 
@@ -85,3 +86,36 @@ class LoadingCard(tk.Frame):
                      style="arc", outline=theme.ACCENT, width=4)
         self._angle = (self._angle - 12) % 360
         self._job = self.after(40, self._spin)
+
+
+class NoticeCard(tk.Frame):
+    """Shown in the middle of an empty table when a search has nothing to
+    list: why, and a button for the way on if there is one."""
+
+    def __init__(self, master, over, fonts: theme.Fonts) -> None:
+        """``over`` is the widget to sit on. ``master`` is one around it, so
+        a table squeezed flat in a small window doesn't cut the card off."""
+        super().__init__(master, background=theme.SURFACE_2,
+                         highlightthickness=2, highlightbackground=theme.ACCENT)
+        self._over = over
+        self.title = tk.Label(self, background=theme.SURFACE_2, foreground=theme.ACCENT,
+                              font=fonts.big)
+        self.title.pack(padx=28, pady=(16, 4))
+        self.text = tk.Label(self, background=theme.SURFACE_2, foreground=theme.TEXT,
+                             font=fonts.base, justify="center", wraplength=560)
+        self.text.pack(padx=28, pady=(0, 18))
+        self.button = ttk.Button(self, style="Accent.TButton", width=0)
+
+    def show(self, title: str, text: str, action: tuple[str, object] | None = None) -> None:
+        """``action`` is a button's (label, command)."""
+        self.title.configure(text=title)
+        self.text.configure(text=text)
+        self.button.pack_forget()
+        if action:
+            self.button.configure(text=action[0], command=action[1])
+            self.button.pack(pady=(0, 18))
+        self.place(in_=self._over, relx=0.5, rely=0.5, anchor="center")
+        self.lift()
+
+    def hide(self) -> None:
+        self.place_forget()

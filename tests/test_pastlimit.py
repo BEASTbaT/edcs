@@ -13,6 +13,28 @@ def hit(i, near, **extra):
     return {"id64": i, "name": f"S{i}", "nearest_populated_distance": near, **extra}
 
 
+class TooRemoteTest(unittest.TestCase):
+    REF = {"name": "Far", "population": 0, "nearest_populated_distance": 3547.5}
+
+    def test_far_out_suggests_treat_as_colonised(self):
+        text = spansh.too_remote_text(self.REF, 60)
+        self.assertIn("claimed yet", text)
+        self.assertIn("3,548 LY", text)
+        self.assertIn("Treat as colonised", text)
+        self.assertIn("3 bridges", spansh.too_remote_text(self.REF, 60, 3))
+        self.assertIn("1 bridge:", spansh.too_remote_text(self.REF, 60, 1))
+
+    def test_says_nothing_when_something_could_be_in_reach(self):
+        near = {**self.REF, "nearest_populated_distance": 74.9}
+        self.assertEqual(spansh.too_remote_text(near, 60), "")
+        self.assertNotEqual(spansh.too_remote_text(near, 59), "")
+        self.assertEqual(spansh.too_remote_text(near, 59, 1), "")
+
+    def test_inhabited_or_unknown_reference(self):
+        self.assertEqual(spansh.too_remote_text({**self.REF, "population": 5}, 60), "")
+        self.assertEqual(spansh.too_remote_text({"name": "X"}, 60), "")
+
+
 class OneBridgeFurtherTest(unittest.TestCase):
     def run_with(self, page, count, **kw):
         seen = []

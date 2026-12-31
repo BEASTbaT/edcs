@@ -50,7 +50,7 @@ import updater
 import version
 import watchlist
 import watchview
-from loading import LoadingCard
+from loading import LoadingCard, NoticeCard
 from routeview import RouteNode, RouteView
 
 DETAIL_FETCH_LIMIT = 60  # top-N candidates that get a full Spansh dump
@@ -661,6 +661,7 @@ class App(tk.Tk):
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         self.loading = LoadingCard(table, self.fonts)
+        self.notice = NoticeCard(self.colonise_page, table, self.fonts)
 
         self.tree.tag_configure("stripe_a", background=theme.STRIPE_A)
         self.tree.tag_configure("stripe_b", background=theme.STRIPE_B)
@@ -769,7 +770,9 @@ class App(tk.Tk):
 
     def _build_statusbar(self) -> None:
         bar = ttk.Frame(self.colonise_page, style="Status.TFrame", padding=(16, 5))
-        bar.pack(fill="x", pady=(10, 0))
+        # Placed before the panes, so in a small window they shrink and the
+        # bar stays in sight.
+        bar.pack(side="bottom", fill="x", pady=(10, 0), before=self.panes)
         self.status_var = tk.StringVar(value="Ready. Enter a reference system and hit Search.")
         ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel").pack(side="left")
         self.progress = ttk.Progressbar(bar, length=260, mode="determinate",
@@ -1069,6 +1072,7 @@ class App(tk.Tk):
         self.estimator.start(plan or [])
         self._eta_shown = None
         self._loading_text = "Starting…"
+        self.notice.hide()
         self._show_loading()
         self.worker = threading.Thread(target=target, args=args, daemon=True)
         self.worker.start()
@@ -1311,6 +1315,10 @@ class App(tk.Tk):
                                        f"{reach:g} LY of {ref} fits. Lower min bodies or "
                                        f"{loosen}{more}; a wider radius won't find "
                                        f"more around {ref}."))
+                    return
+                remote = spansh.too_remote_text(found, radius, max_bridges if bridge else 0)
+                if remote:
+                    q.put(("done", note + remote, "colonise"))
                     return
                 past = spansh.past_limit_text(further, max_bridges, MAX_BRIDGES_LIMIT,
                                               more=False)
@@ -1811,6 +1819,7 @@ class App(tk.Tk):
                 elif kind == "done":
                     self._status(msg[1])
                     self._finish()
+                    self._explain_empty(*msg[1:])
                     self._watch_after_open()
                     self._schedule_save()
                     if not self.cancel_event.is_set():
@@ -1860,6 +1869,24 @@ class App(tk.Tk):
         self.loading.hide()
         eta.save_rates(self._rates_path, self.estimator.finish())
         self._update_summary()
+
+    def _explain_empty(self, text: str, offer: str = "") -> None:
+        """Say in the empty table why a search has nothing to show, where it
+        can't be missed. ``offer`` "colonise" adds a button that searches
+        again with the reference treated as colonised."""
+        if self.tree.get_children():
+            return
+        if self.hidden[0]:
+            text += " Untick Hide systems that don't fit to see the others."
+        stopped = self.cancel_event.is_set()
+        self.notice.show("Search stopped" if stopped else "Nothing to show", text,
+                         ("Treat as colonised and search", self._search_as_colonised)
+                         if offer == "colonise" and not stopped else None)
+
+    def _search_as_colonised(self) -> None:
+        self.as_colonised_var.set(True)
+        self._on_mode_change()
+        self.start_search()
 
     # -------------------------------------------------------- loading card --
     def _show_loading(self) -> None:
@@ -1963,6 +1990,7 @@ class App(tk.Tk):
 
     def _add_row(self, s: scoring.SystemScore, hit: dict) -> None:
         iid = str(s.id64)
+        self.notice.hide()
         self.results[iid] = s
         self.hits[iid] = hit
         if self.result_mode != MODE_DIRECT:

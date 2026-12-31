@@ -542,6 +542,23 @@ def past_limit_text(found: tuple[int, bool] | None, max_bridges: int,
     return text
 
 
+def too_remote_text(reference: dict, radius: float, max_bridges: int = 0) -> str:
+    """Why a search around ``reference`` (a find_system hit) can't match
+    anything: every system within ``radius`` is further from inhabited space
+    than a claim, or ``max_bridges`` bridges, can reach. "" when some might
+    be in reach."""
+    near = reference.get("nearest_populated_distance")
+    if (reference.get("population") or 0) > 0 or near is None:
+        return ""
+    if near - radius <= CLAIM_RANGE_LY * (max_bridges + 1):
+        return ""
+    reach = (f"reached with {max_bridges} bridge{'s' if max_bridges != 1 else ''}"
+             if max_bridges else "claimed yet")
+    name = reference["name"]
+    return (f"Nothing within {radius:g} LY of {name} can be {reach}: inhabited space is "
+            f"{near:,.0f} LY away. Tick Treat as colonised to scout from there.")
+
+
 def _keep(hit: dict, populated_ly: tuple[float, float]) -> bool:
     if not is_truly_unclaimed(hit):
         return False
