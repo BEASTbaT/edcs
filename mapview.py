@@ -48,12 +48,12 @@ CAPTION_TAIL = ("Only your results and their routes are drawn, not the rest of i
                 "space or other players' colonies, and nearby claims are only what "
                 "Spansh has seen. Lines are claim chains, not flight paths. Check claims "
                 "in the game's Colonisation map before you commit.")
-EXPLORE_TAIL = ("Only the unreported systems in your list are drawn. Someone may still "
+EXPLORE_TAIL = ("Only the ones in your list are drawn. Someone may still "
                 "have been there without reporting it, so check the galaxy map before "
                 "you go.")
-EXPLORE_CAPTION = ("Unreported systems seen from above, the galactic core toward the top. "
+EXPLORE_CAPTION = ("{what} seen from above, the galactic core toward the top. "
                    + EXPLORE_TAIL)
-EXPLORE_CAPTION_3D = ("Unreported systems in 3D. The grid is level with the reference "
+EXPLORE_CAPTION_3D = ("{what} in 3D. The grid is level with the reference "
                       "system, and a thin line drops from each system to it, so you can see "
                       "what sits above or below. " + EXPLORE_TAIL)
 CAPTION = "Your results seen from above, the galactic core toward the top. " + CAPTION_TAIL
@@ -264,12 +264,12 @@ class MapWindow(tk.Toplevel):
                  on_select: Callable[[str, bool], None],
                  on_copy: Callable[[str], None],
                  actions: list[tuple[str, Callable[[], None]]],
-                 explore: bool = False) -> None:
+                 explore: tuple[str, str] | None = None) -> None:
         super().__init__(parent)
-        # explore: the Exploration page's unreported systems, with no routes,
-        # claim colours or 15 LY rings.
+        # explore: what the Exploration or Exobiology page lists (one, several),
+        # drawn with no routes, claim colours or 15 LY rings.
         self.explore = explore
-        self.title("Map · Unreported systems" if explore else "Map")
+        self.title(f"Map · {explore[1][:1].upper()}{explore[1][1:]}" if explore else "Map")
         self.configure(bg=theme.BG)
         self.geometry("1050x760")
         self.minsize(640, 480)
@@ -932,7 +932,8 @@ class MapWindow(tk.Toplevel):
     def _caption(self) -> str:
         flat = self.view.flat
         if self.explore:
-            return EXPLORE_CAPTION if flat else EXPLORE_CAPTION_3D
+            what = self.explore[1][:1].upper() + self.explore[1][1:]
+            return (EXPLORE_CAPTION if flat else EXPLORE_CAPTION_3D).format(what=what)
         return CAPTION if flat else CAPTION_3D
 
     def _draw_legend(self, width: int | None = None) -> None:
@@ -1010,7 +1011,7 @@ class MapWindow(tk.Toplevel):
                  (triangle, "Claim in progress near target"),
                  (ring(theme.GOOD, (3, 2)), "Within 15 LY of the system under the pointer")]
         if self.explore:
-            items = [(dot(theme.TEXT), "Unreported system"),
+            items = [(dot(theme.TEXT), self.explore[0][:1].upper() + self.explore[0][1:]),
                      (hollow(theme.FAINT), "Visited, or reported since"),
                      (start, "Reference"),
                      (ring(theme.ACCENT), "Selected")]

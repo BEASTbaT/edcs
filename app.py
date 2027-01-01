@@ -33,6 +33,7 @@ import bridging
 import buildplan
 import dumpcache
 import eta
+import exobio
 import explore
 import export
 import features
@@ -108,8 +109,10 @@ ASCENDING_FIRST = ("bridges", "distance")  # fewest / nearest first reads better
 
 PAGE_COLONISE = "colonisation"
 PAGE_EXPLORE = "exploration"
+PAGE_EXOBIO = "exobiology"
 PAGES = {PAGE_COLONISE: ("Colonisation", version.APP_FULL_NAME),
-         PAGE_EXPLORE: ("Exploration", "Unreported systems: places nobody has reported visiting")}
+         PAGE_EXPLORE: ("Exploration", "Unreported Systems Finder"),
+         PAGE_EXOBIO: ("Exobiology", "Stratum Tectonicas Sniper")}
 MODE_DIRECT = "direct"
 MODE_BRIDGE = "bridge"
 MODE_TARGET = "target"
@@ -178,14 +181,19 @@ class App(tk.Tk):
         self.prefs = state.load_prefs()
         blocklist.load()   # bundled or last downloaded copy, before any search
         self._build_header()
-        # Two pages share the window and swap with the switcher by the title:
-        # colonisation (everything below the header) and exploration.
+        # The pages share the window and swap with the switcher by the title:
+        # colonisation (everything below the header), exploration and exobiology.
         self.colonise_page = ttk.Frame(self)
         self._build_controls()
         self._build_body()
         self._build_statusbar()
         self.explore_page = explore.ExplorePage(self, self.fonts,
                                                 on_change=self._schedule_save)
+        self.exobio_page = exobio.StratumPage(self, self.fonts,
+                                              on_change=self._schedule_save)
+        self._page_frames = {PAGE_COLONISE: self.colonise_page,
+                             PAGE_EXPLORE: self.explore_page,
+                             PAGE_EXOBIO: self.exobio_page}
         self._page = ""
         self.show_page(self.prefs.get("page") or PAGE_COLONISE)
         self._on_mode_change()
@@ -318,7 +326,7 @@ class App(tk.Tk):
         if self._logo:
             ttk.Label(title, image=self._logo).pack(side="left", padx=(0, 10))
         ttk.Label(title, text=version.APP_NAME, style="Title.TLabel").pack(side="left")
-        # Switches the page below the header: colonisation or exploration.
+        # Switches the page below the header.
         self.page_btn = ttk.Menubutton(title, style="Small.TMenubutton", width=0)
         menu = tk.Menu(self.page_btn, tearoff=False, background=theme.SURFACE_2,
                        foreground=theme.TEXT, activebackground=theme.ACCENT_DIM,
@@ -359,7 +367,7 @@ class App(tk.Tk):
         self.update_btn = ttk.Button(hdr, style="Accent.TButton", command=self._offer_update)
 
     def show_page(self, key: str) -> None:
-        """Show the colonisation or exploration page below the header."""
+        """Show one of PAGES below the header."""
         if key not in PAGES:
             key = PAGE_COLONISE
         if key == self._page:
@@ -369,8 +377,10 @@ class App(tk.Tk):
         self.page_btn.configure(text=name)
         self.subtitle_var.set(f"{sub}  ·  v{version.VERSION}  ·  live data from Spansh")
         colonise = key == PAGE_COLONISE
-        (self.explore_page if colonise else self.colonise_page).pack_forget()
-        (self.colonise_page if colonise else self.explore_page).pack(fill="both", expand=True)
+        for frame in self._page_frames.values():
+            frame.pack_forget()
+        page = self._page_frames[key]
+        page.pack(fill="both", expand=True)
         # The mode tabs and the Watchlist belong to colonisation.
         if colonise:
             self._mode_tabs.pack(side="right", anchor="s", pady=(0, 2), before=self._about_btn)
@@ -379,9 +389,8 @@ class App(tk.Tk):
         else:
             self._mode_tabs.pack_forget()
             self.watch_btn.pack_forget()
-            if not self.explore_page.ref_var.get().strip() or not self.explore_page.hits:
-                self.explore_page.ref_var.set(self.ref_var.get().strip()
-                                              or self.explore_page.ref_var.get())
+            if not page.ref_var.get().strip() or not page.hits:
+                page.ref_var.set(self.ref_var.get().strip() or page.ref_var.get())
         if self.prefs.get("page") != key:
             self.prefs["page"] = key
             try:
@@ -390,9 +399,10 @@ class App(tk.Tk):
                 pass
 
     def _on_escape(self) -> None:
-        if self._page == PAGE_EXPLORE:
-            if self.explore_page.busy():
-                self.explore_page.cancel()
+        if self._page != PAGE_COLONISE:
+            page = self._page_frames[self._page]
+            if page.busy():
+                page.cancel()
         elif self._busy():
             self.cancel_search()
 
@@ -3499,6 +3509,9 @@ class App(tk.Tk):
         explored = self.explore_page.snapshot()
         if explored:   # the session only: named saves are for colonisation searches
             snap["explore"] = explored
+        sniped = self.exobio_page.snapshot()
+        if sniped:
+            snap["exobio"] = sniped
         try:
             state.save_session(snap)
         except OSError as exc:
@@ -3522,6 +3535,7 @@ class App(tk.Tk):
         if win.get("sash"):
             self.after(300, lambda: self.panes.sashpos(0, int(win["sash"])))
         self.explore_page.restore(snap.get("explore"))
+        self.exobio_page.restore(snap.get("exobio"))
         self._load_snapshot(snap, "last session")
 
     def _load_snapshot(self, snap: dict, label: str, recheck: bool = True) -> None:

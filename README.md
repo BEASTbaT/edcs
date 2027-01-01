@@ -120,6 +120,9 @@ Want to run or build it yourself? See
 EDCS stands on the work of the colonisation community:
 
 - System data comes from [Spansh](https://spansh.co.uk).
+- The Stratum Tectonicas Sniper follows the
+  [Stratum sniping guide](https://wanderer-toolbox.com/routes/stratum-sniping/)
+  on Wanderer's Toolbox.
 - The tourist beacon systems come from the
   [Elite Dangerous Wiki](https://elite-dangerous.fandom.com/wiki/Tourist_Beacon)'s
   beacon list, plus any beacon players have logged on Spansh since.

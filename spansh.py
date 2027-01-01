@@ -683,6 +683,104 @@ def search_unreported(reference_system: str, max_distance_ly: float, max_results
                          max_results, cancel_event, progress,
                          lambda h: is_unreported(h) and not is_test_entry(h))
 
+
+# ------------------------------------------------------ stratum tectonicas --
+# When Odyssey came out, life was put on every world that suits it, also on
+# worlds players had already reported. One nobody has reported again since
+# then most likely still has its life, and no first footprint. The conditions
+# are those of the Stratum sniping guide on wanderer-toolbox.com. Of worlds
+# that fit them and were mapped since, 74 of 82 had Stratum (near Sol,
+# Colonia and Sagittarius A*, checked 2027-01-01).
+# No is_landable filter: no world with an atmosphere could be landed on
+# before Odyssey, so these records all say it can't.
+ODYSSEY_RELEASE = "2021-05-19T11:30:00.000Z"
+STRATUM_FILTERS = {
+    "subtype": {"value": ["High metal content world"]},
+    "atmosphere": {"value": ["Thin Ammonia", "Thin Carbon dioxide", "Thin Sulphur dioxide"]},
+    "gravity": {"comparison": "<=>", "value": [0, 0.27]},
+    "surface_pressure": {"comparison": "<=>", "value": [0, 0.05]},
+    "surface_temperature": {"comparison": "<=>", "value": [165, 1000000000]},
+    "updated_at": {"comparison": "<=>", "value": ["2014-01-01T00:00", ODYSSEY_RELEASE]},
+}
+
+
+def _bodies_search(payload: dict) -> tuple[list[dict], int]:
+    """One page of a body search, whole and never from the cache."""
+    _throttled_wait()
+    resp = _session.post(f"{BASE_URL}/bodies/search", json=payload, timeout=60)
+    if resp.status_code != 200:
+        raise SpanshError(f"Spansh body search failed (HTTP {resp.status_code}): "
+                          f"{resp.text[:200]}")
+    data = resp.json()
+    if "error" in data:
+        raise SpanshError(f"Spansh body search error: {data['error']}")
+    return data.get("results") or [], data.get("count") or 0
+
+
+def older_than_odyssey(body: dict) -> bool:
+    """Whether nobody has reported the world since Odyssey came out."""
+    return (not body.get("genuses") and not body.get("landmarks")
+            and (body.get("updated_at") or "9")[:16] <= ODYSSEY_RELEASE[:16])
+
+
+def stratum_hit(body: dict) -> dict:
+    """What the Exobiology page keeps of a body: its system's name and place,
+    and the world itself under its own id."""
+    system = body.get("system_name") or ""
+    name = body.get("name") or ""
+    hit = {"id64": body["id64"], "name": system,
+           "body": name[len(system):].strip() if system and name.startswith(system) else name,
+           "distance": body.get("distance"), "arrival": body.get("distance_to_arrival"),
+           "atmosphere": body.get("atmosphere") or "", "gravity": body.get("gravity"),
+           "temperature": body.get("surface_temperature"), "updated_at": body.get("updated_at")}
+    if all(body.get(f"system_{a}") is not None for a in "xyz"):
+        hit.update({a: body[f"system_{a}"] for a in "xyz"})
+    return hit
+
+
+def search_stratum(reference_system: str, max_distance_ly: float, max_results: int,
+                   max_arrival_ls: float, cancel_event: threading.Event | None = None,
+                   progress=None) -> list[dict]:
+    """Worlds likely to have unsampled Stratum Tectonicas, nearest first."""
+    payload = {
+        "filters": {**STRATUM_FILTERS,
+                    "distance_to_arrival": {"comparison": "<=>", "value": [0, max_arrival_ls]},
+                    "distance": {"min": "0", "max": str(max_distance_ly)}},
+        "sort": [{"distance": {"direction": "asc"}}],
+        "size": min(max_results, BODY_PAGE),
+        "page": 0,
+        "reference_system": reference_system,
+    }
+    found: list[dict] = []
+    scanned = 0
+    while len(found) < max_results and scanned < BODY_SCAN_CAP:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        bodies, count = _bodies_search(payload)
+        scanned += len(bodies)
+        found += [stratum_hit(b) for b in bodies if b.get("id64") and older_than_odyssey(b)]
+        if progress:
+            progress(min(len(found), max_results), min(count, max_results))
+        if not bodies or scanned >= count:
+            break
+        payload["page"] += 1
+    return found[:max_results]
+
+
+def lookup_bodies(id64s: list[int], cancel_event=None) -> dict[int, dict]:
+    """Current records of bodies by id64, 100 to a request."""
+    found: dict[int, dict] = {}
+    unique = list(dict.fromkeys(id64s))
+    for i in range(0, len(unique), 100):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        chunk = [str(n) for n in unique[i:i + 100]]   # past what JSON numbers hold exactly
+        bodies, _count = _bodies_search({"filters": {"id64": {"value": chunk}},
+                                         "size": len(chunk), "page": 0})
+        found.update({b["id64"]: b for b in bodies if b.get("id64")})
+    return found
+
+
 # ------------------------------------------------------ treat as colonised --
 # A player can treat the reference system as if it were colonised, to see
 # what a colony there would open up (say a system 30 bridges out). For that

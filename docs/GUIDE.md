@@ -25,6 +25,7 @@ Everything EDCS does, in detail. For a quick look and the downloads, see the
 - [Pick up where you left off](#pick-up-where-you-left-off)
 - [Share your results](#share-your-results)
 - [Exploration: unreported systems](#exploration-unreported-systems)
+- [Exobiology: Stratum Tectonicas Sniper](#exobiology-stratum-tectonicas-sniper)
 - [How systems are ranked](#how-systems-are-ranked)
 - [Good to know](#good-to-know)
 - [Running from source](#running-from-source)
@@ -375,6 +376,34 @@ Someone who doesn't run those tools may still have been there first, so check
 the galaxy map before you go. Switching pages keeps both pages' results, and
 EDCS opens on the page you used last, with your last exploration search still
 there.
+
+## Exobiology: Stratum Tectonicas Sniper
+
+Pick **Exobiology** in the switcher next to the EDCS title. It lists worlds
+likely to have Stratum Tectonicas, which pays about 95 million credits when
+you're the first to set foot there.
+
+When Odyssey came out in May 2021, life appeared on every world that suits
+it, including ones players had found long before. The list shows worlds that
+suit Stratum Tectonicas and that nobody has reported since. About 9 in 10
+worlds like these turn out to have it.
+
+Your odds go up dramatically more than 3,000 LY from the Bubble. Closer in,
+many of these worlds have been visited by players whose game didn't report
+it, and EDCS warns you when your reference is that close. **Max Ls from
+star** leaves out worlds that take long to fly to.
+
+Each row is one world, with its distance, atmosphere, gravity, temperature
+and when it was last scanned. The buttons and the map work as on the
+Exploration page: **Copy name** copies the system's name for the galaxy map,
+**Visited, next** moves on to the nearest world you haven't visited, and
+**Check again** tells you if someone has reported one since your search.
+
+Bring a detailed surface scanner and an Artemis suit. Run EDMC or a similar
+tool too, so the worlds you visit leave the list for everyone else.
+
+The method comes from the [Stratum sniping guide](https://wanderer-toolbox.com/routes/stratum-sniping/)
+on Wanderer's Toolbox.
 
 ## How systems are ranked
 

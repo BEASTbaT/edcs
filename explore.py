@@ -63,9 +63,11 @@ NEXT_ORDER = ("“Visited, next” takes you to the nearest system in the list y
 # The star size filter: what the dropdown says, and the smallest letter shown.
 SIZE_CHOICES = {"Any": "", **{f"{c} or larger": c for c in "bcdefg"}, "h only": "h"}
 
-ABOUT = ("Systems nobody running a tool like EDMC or EDDiscovery has reported arriving in: "
-         "Spansh only knows them from routes plotted through them. Someone without those "
-         "tools may still have been there first, so check the galaxy map before you go.")
+TITLE = "Unreported Systems Finder"
+TAGLINE = "Finds star systems nobody has reported visiting, so you can be the first to explore them."
+ABOUT = ("Nobody running a tool like EDMC or EDDiscovery has reported arriving in these: Spansh "
+         "only knows them from routes plotted through them. Someone without those tools may "
+         "still have been there first, so check the galaxy map before you go.")
 
 
 def size_code(name: str) -> str:
@@ -151,7 +153,23 @@ def nearest_unvisited(hits: dict[str, dict], here: str,
 
 
 class ExplorePage(ttk.Frame):
-    """Shown instead of the colonisation page when Exploration is picked."""
+    """Shown instead of the colonisation page when Exploration is picked.
+    The Exobiology page (exobio.py) is built on it: the class attributes and
+    the methods under "what is listed" are what differs between the two."""
+
+    COLUMNS = COLUMNS
+    TITLE = TITLE
+    TAGLINE = TAGLINE
+    SHOUT = ""   # a line in orange under the tagline
+    HEADING = "UNREPORTED SYSTEMS"
+    LISTED = ("unreported system", "unreported systems")   # one, several
+    THING = ("system", "systems")
+    ABOUT = ABOUT
+    NEXT_ORDER = NEXT_ORDER
+    FOOTNOTE = ("Star size comes from the system's name: a for the smallest stars up to h "
+                "for the largest. Named systems have none.")
+    RADIUS = "100"
+    VISITED_FILE = "visited"
 
     def __init__(self, master, fonts, reference: str = "Sol", on_change=None) -> None:
         super().__init__(master)
@@ -159,7 +177,7 @@ class ExplorePage(ttk.Frame):
         self._on_change = on_change or (lambda: None)
         self.hits: dict[str, dict] = {}
         # Marked as visited by the player, kept between searches (by id64).
-        self.visited: dict[str, dict] = state.load_visited()
+        self.visited: dict[str, dict] = state.load_visited(self.VISITED_FILE)
         # Reported since the search, found by Check again.
         self.reported: set[str] = set()
         self._q: queue.Queue = queue.Queue()
@@ -178,6 +196,70 @@ class ExplorePage(ttk.Frame):
         self._build(reference)
         self._update_summary()
 
+    # ------------------------------------------------------ what is listed --
+    def _row(self, hit: dict, note: str = "") -> list[str]:
+        return row_values(hit, note)
+
+    def _sort_value(self, hit: dict, key: str):
+        """What a column sorts on, or None to sort on the text it shows."""
+        return (hit.get("distance") or 0.0) if key == "distance" else None
+
+    def _label(self, hit: dict) -> str:
+        return hit["name"]
+
+    def _count(self, hits) -> str:
+        return f"{len(hits)} {self.THING[len(hits) != 1]}"
+
+    def _find(self, query: dict, cancel, progress) -> list[dict]:
+        return spansh.search_unreported(query["reference"], query["radius"], query["max"],
+                                        cancel, progress)
+
+    def _look_up(self, ids: list[int], cancel) -> dict[int, dict]:
+        return spansh.lookup_systems(ids, cancel)
+
+    def _unreported(self, record: dict) -> bool:
+        return spansh.is_unreported(record)
+
+    def _extra_fields(self, row) -> None:
+        """More search fields, after the shared ones."""
+
+    def _extra_query(self, query: dict) -> str:
+        """Put the extra fields in ``query``. Returns what's wrong with them, or ""."""
+        return ""
+
+    def _build_filter(self, top) -> None:
+        ttk.Label(top, text="Star size", style="CardMuted.TLabel").pack(side="left",
+                                                                        padx=(14, 6))
+        self.size_var = tk.StringVar(value="Any")
+        self.size_box = ttk.Combobox(top, textvariable=self.size_var, state="readonly",
+                                     values=list(SIZE_CHOICES), width=11)
+        self.size_box.pack(side="left")
+        self.size_box.bind("<<ComboboxSelected>>", lambda _e: self._on_size())
+
+    def _filtered(self) -> dict[str, dict]:
+        """The results the star size filter lets through."""
+        smallest = SIZE_CHOICES[self.size_var.get()]
+        return {i: h for i, h in self.hits.items() if big_enough(h, smallest)}
+
+    def _filter_settings(self) -> dict:
+        return {"size": self.size_var.get()}
+
+    def _restore_filter(self, data: dict) -> None:
+        if data.get("size") in list(SIZE_CHOICES):
+            self.size_var.set(data["size"])
+
+    def _export_settings(self) -> list[tuple[str, str]]:
+        return [("Star size", self.size_var.get())]
+
+    def _url(self, hit: dict) -> str:
+        return f"https://spansh.co.uk/system/{hit['id64']}"
+
+    def _restore_query(self, saved: dict, query: dict) -> None:
+        """Read the extra fields of a saved search into ``query`` and the page."""
+
+    def _searched(self) -> None:
+        """Called when the results or the reference changed."""
+
     # -------------------------------------------------------------- layout --
     def _field(self, parent, label: str) -> ttk.Frame:
         box = ttk.Frame(parent, style="Card.TFrame")
@@ -188,34 +270,50 @@ class ExplorePage(ttk.Frame):
     def _build(self, reference: str) -> None:
         card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
         card.pack(fill="x", padx=16, pady=(8, 0))
+        # What this page is for, before anything else on it.
+        ttk.Label(card, text=self.TITLE, style="CardTitle.TLabel").pack(anchor="w")
+        tagline = ttk.Label(card, text=self.TAGLINE, style="Card.TLabel", justify="left")
+        tagline.pack(fill="x", pady=(2, 0))
+        self._card_labels = [tagline]
+        self.shout_var = tk.StringVar(value=self.SHOUT)
+        if self.SHOUT:
+            shout = ttk.Label(card, textvariable=self.shout_var, style="CardShout.TLabel", justify="left")
+            shout.pack(fill="x", pady=(6, 0))
+            self._card_labels.append(shout)
         row = ttk.Frame(card, style="Card.TFrame")
-        row.pack(fill="x")
+        row.pack(fill="x", pady=(12, 0))
         box = self._field(row, "REFERENCE SYSTEM")
         self.ref_var = tk.StringVar(value=reference)
         entry = ttk.Entry(box, textvariable=self.ref_var, width=26)
         entry.pack()
         entry.bind("<Return>", lambda _e: self.start_search())
         box = self._field(row, "RADIUS LY")
-        self.radius_var = tk.StringVar(value="100")
+        self.radius_var = tk.StringVar(value=self.RADIUS)
         ttk.Spinbox(box, from_=10, to=1000, increment=10, textvariable=self.radius_var,
                     width=6).pack()
         box = self._field(row, "RESULTS")
         self.max_var = tk.StringVar(value="200")
         ttk.Spinbox(box, from_=10, to=MAX_RESULTS, increment=10, textvariable=self.max_var,
                     width=6).pack()
+        self._extra_fields(row)
         self.cancel_btn = ttk.Button(row, text="Cancel", command=self.cancel,
                                      state="disabled")
         self.cancel_btn.pack(side="right", anchor="s")
         self.search_btn = ttk.Button(row, text="SEARCH", style="Accent.TButton",
                                      command=self.start_search)
         self.search_btn.pack(side="right", anchor="s", padx=(0, 6))
-        about = ttk.Label(card, text=ABOUT, style="CardMuted.TLabel", justify="left")
+        about = ttk.Label(card, text=self.ABOUT, style="CardMuted.TLabel", justify="left")
         about.pack(fill="x", pady=(10, 0))
-        order = ttk.Label(card, text=NEXT_ORDER, style="CardMuted.TLabel", justify="left")
-        order.pack(fill="x", pady=(4, 0))
+        self._card_labels.append(about)
+        if self.NEXT_ORDER:
+            order = ttk.Label(card, text=self.NEXT_ORDER, style="CardMuted.TLabel",
+                              justify="left")
+            order.pack(fill="x", pady=(4, 0))
+            self._card_labels.append(order)
+
 
         def wrap(event) -> None:
-            for label in (about, order):
+            for label in self._card_labels:
                 label.configure(wraplength=max(event.width - 30, 300))
         card.bind("<Configure>", wrap)
 
@@ -223,7 +321,7 @@ class ExplorePage(ttk.Frame):
         results.pack(fill="both", expand=True, padx=16, pady=(10, 0))
         top = ttk.Frame(results, style="Card.TFrame")
         top.pack(fill="x", pady=(0, 6))
-        ttk.Label(top, text="UNREPORTED SYSTEMS", style="Section.TLabel").pack(side="left")
+        ttk.Label(top, text=self.HEADING, style="Section.TLabel").pack(side="left")
         ttk.Button(top, text="Map", style="SmallAccent.TButton", width=0,
                    command=self.show_map).pack(side="left", padx=(14, 2))
         ttk.Button(top, text="Export CSV", style="Small.TButton", width=0,
@@ -233,13 +331,7 @@ class ExplorePage(ttk.Frame):
                                           variable=self.hide_visited_var,
                                           style="Small.TCheckbutton", command=self._refill)
         self.hide_check.pack(side="left", padx=(14, 0))
-        ttk.Label(top, text="Star size", style="CardMuted.TLabel").pack(side="left",
-                                                                        padx=(14, 6))
-        self.size_var = tk.StringVar(value="Any")
-        self.size_box = ttk.Combobox(top, textvariable=self.size_var, state="readonly",
-                                     values=list(SIZE_CHOICES), width=11)
-        self.size_box.pack(side="left")
-        self.size_box.bind("<<ComboboxSelected>>", lambda _e: self._on_size())
+        self._build_filter(top)
         # Shown while any system is marked visited.
         self.clear_btn = ttk.Button(top, text="Clear visited", style="Small.TButton",
                                     width=0, command=self.clear_visited)
@@ -268,16 +360,17 @@ class ExplorePage(ttk.Frame):
                                      command=self.open_spansh)
         self.pick_hint = tk.Label(pick, foreground=theme.MUTED, background=theme.SURFACE,
                                   font=self.fonts.small)
+        self.pick_hint.configure(anchor="w")   # in a small window, lose the end, not the start
         self.pick_hint.pack(side="left", padx=(10, 0))
-        tk.Label(results, text="Star size comes from the system's name: a for the smallest "
-                               "stars up to h for the largest. Named systems have none.",
-                 foreground=theme.MUTED, background=theme.SURFACE,
-                 font=self.fonts.small).pack(side="bottom", anchor="w", pady=(6, 0))
+        if self.FOOTNOTE:
+            tk.Label(results, text=self.FOOTNOTE, foreground=theme.MUTED,
+                     background=theme.SURFACE,
+                     font=self.fonts.small).pack(side="bottom", anchor="w", pady=(6, 0))
         table = ttk.Frame(results, style="Card.TFrame")
         table.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(table, columns=list(COLUMNS), show="headings",
+        self.tree = ttk.Treeview(table, columns=list(self.COLUMNS), show="headings",
                                  selectmode="extended")
-        for key, (title, width, anchor) in COLUMNS.items():
+        for key, (title, width, anchor) in self.COLUMNS.items():
             self.tree.heading(key, text=title, anchor=anchor,
                               command=lambda k=key: self._on_heading(k))
             self.tree.column(key, width=width, anchor=anchor, stretch=key == "name")
@@ -333,7 +426,12 @@ class ExplorePage(ttk.Frame):
             messagebox.showerror("Invalid input", "Keep the radius between 1 and 1000 LY "
                                  f"and the results between 1 and {MAX_RESULTS}.", parent=self)
             return
-        self._query = {"reference": ref, "radius": radius, "max": max_results}
+        query = {"reference": ref, "radius": radius, "max": max_results}
+        wrong = self._extra_query(query)
+        if wrong:
+            messagebox.showerror("Invalid input", wrong, parent=self)
+            return
+        self._query = query
         self._cancel = threading.Event()
         self.search_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
@@ -343,23 +441,22 @@ class ExplorePage(ttk.Frame):
         self.loading.set(self.status_var.get(), "", None)
         self.loading.show(corner=bool(self.tree.get_children()))
         self._worker = threading.Thread(target=self._search, daemon=True,
-                                        args=(ref, radius, max_results, self._cancel))
+                                        args=(dict(query), self._cancel))
         self._worker.start()
         self.after(100, self._poll)
 
-    def _search(self, ref: str, radius: float, max_results: int,
-                cancel: threading.Event) -> None:
+    def _search(self, query: dict, cancel: threading.Event) -> None:
         def progress(done: int, total: int) -> None:
             self._q.put(("progress", done, total))
         try:
             # Spansh rejects a reference name it doesn't know, or one typed in
             # the wrong case, with a bare HTTP 400, so resolve it first.
-            r = spansh.find_system(ref)
-            if r["name"] != ref:
-                ref = r["name"]
-                self._q.put(("reference", ref))
+            r = spansh.find_system(query["reference"])
+            if r["name"] != query["reference"]:
+                query["reference"] = r["name"]
+                self._q.put(("reference", r["name"]))
             ref_xyz = (r["x"], r["y"], r["z"]) if "x" in r else None   # for the map
-            hits = spansh.search_unreported(ref, radius, max_results, cancel, progress)
+            hits = self._find(query, cancel, progress)
             self._q.put(("done", hits, cancel.is_set(), ref_xyz))
         except spansh.SpanshError as exc:
             self._q.put(("error", str(exc)))
@@ -414,15 +511,16 @@ class ExplorePage(ttk.Frame):
         self._fill()
         self._on_select()
         self._update_summary()
+        self._searched()
         self._on_change()
         q = self._query
         n = len(self.hits)
         if cancelled:
             self.status_var.set(f"Cancelled: showing the {n} found so far.")
         elif n:
-            self.status_var.set(f"Found {n} unreported systems, nearest first.")
+            self.status_var.set(f"Found {n} {self.LISTED[n != 1]}, nearest first.")
         else:
-            self.status_var.set(f"No unreported systems within {q['radius']:g} LY of "
+            self.status_var.set(f"No {self.LISTED[1]} within {q['radius']:g} LY of "
                                 f"{q['reference']}. Try a bigger radius or another area.")
         if not n:
             self.notice.show("Search stopped" if cancelled else "Nothing to show",
@@ -432,15 +530,10 @@ class ExplorePage(ttk.Frame):
         self.size_box.selection_clear()
         self._refill()
 
-    def _right_size(self) -> dict[str, dict]:
-        """The results the star size filter lets through."""
-        smallest = SIZE_CHOICES[self.size_var.get()]
-        return {i: h for i, h in self.hits.items() if big_enough(h, smallest)}
-
     def _shown(self) -> dict[str, dict]:
-        """The results in the list: the right size, and not hidden as visited."""
+        """The results in the list: past the filter, and not hidden as visited."""
         hide = self.hide_visited_var.get()
-        return {i: h for i, h in self._right_size().items()
+        return {i: h for i, h in self._filtered().items()
                 if not (hide and i in self.visited)}
 
     def _update_summary(self) -> None:
@@ -454,7 +547,8 @@ class ExplorePage(ttk.Frame):
             self.summary_var.set("")
             return
         shown = len(self._shown())
-        parts = [f"{n} systems" if shown == n else f"{shown} of {n} systems"]
+        parts = [self._count(self.hits.values()) if shown == n
+                 else f"{shown} of {n} {self.THING[n != 1]}"]
         visited = sum(1 for i in self.hits if i in self.visited)
         if visited:
             parts.append(f"{visited} visited" + (" (hidden)" if self.hide_visited_var.get()
@@ -473,21 +567,21 @@ class ExplorePage(ttk.Frame):
     def _fill(self) -> None:
         self.tree.delete(*self.tree.get_children())
         key, desc = self._sort
-        col = list(COLUMNS).index(key)
+        col = list(self.COLUMNS).index(key)
 
         def sort_key(kv):
-            v = row_values(kv[1], self._note(kv[0]))[col]
-            return float(v) if key == "distance" else v.lower()
+            v = self._sort_value(kv[1], key)
+            return v if v is not None else self._row(kv[1], self._note(kv[0]))[col].lower()
         rows = sorted(self._shown().items(), key=sort_key, reverse=desc)
         for i, (iid, h) in enumerate(rows):
             note = self._note(iid)
             tags = ("a" if i % 2 == 0 else "b",) + (("done",) if note else ())
-            self.tree.insert("", "end", iid=iid, values=row_values(h, note), tags=tags)
+            self.tree.insert("", "end", iid=iid, values=self._row(h, note), tags=tags)
         if rows or not self.hits:
             self.notice.hide()
-        elif self._right_size():
-            self.notice.show("All visited", "You've visited every system in this list. "
-                             "Untick Hide visited to see them.")
+        elif self._filtered():
+            self.notice.show("All visited", f"You've visited every {self.THING[0]} in this "
+                             "list. Untick Hide visited to see them.")
         else:
             self.notice.show("No stars that large", "Every system this search found has a "
                              "smaller star. Pick a smaller star size, or search again with "
@@ -521,20 +615,20 @@ class ExplorePage(ttk.Frame):
             b.pack_forget()
         if not picked:
             self.pick_var.set("")
-            self._hint = ("Select a system to copy its name for the galaxy map (or "
+            self._hint = (f"Select a {self.THING[0]} to copy its name for the galaxy map (or "
                           "double-click it)." if self.hits else "")
             self._show_hint()
             self._map_changed()
             return
         if len(picked) == 1:
-            self.pick_var.set(picked[0]["name"])
+            self.pick_var.set(self._label(picked[0]))
             self.copy_btn.configure(text="Copy name")
             shown = [self.copy_btn, self.visit_btn, self.next_btn, self.check_btn,
                      self.spansh_btn]
             hint = ("Paste it into the galaxy map's search. Visited, next marks it and "
                     "copies the nearest one in the list you haven't visited.")
         else:
-            self.pick_var.set(f"{len(picked)} systems selected")
+            self.pick_var.set(f"{len(picked)} {self.THING[1]} selected")
             self.copy_btn.configure(text="Copy names")
             shown = [self.copy_btn, self.trip_btn, self.visit_btn, self.check_btn]
             hint = "Copy as trip puts them in a short order to fly, one name per line."
@@ -609,7 +703,7 @@ class ExplorePage(ttk.Frame):
                          ("Visited, next", self.visited_next),
                          ("Check again", self.check_again),
                          ("Open on Spansh", self.open_spansh)],
-                explore=True)
+                explore=self.LISTED)
             self._map_win.focus_set()
         self._map_win.update_data(self._map_data())
 
@@ -654,14 +748,17 @@ class ExplorePage(ttk.Frame):
         if not picked:
             self.status_var.set("Select one or more systems first.")
             return
+        names = list(dict.fromkeys(h["name"] for h in picked))
         self.clipboard_clear()
-        self.clipboard_append("\n".join(h["name"] for h in picked))
-        self.status_var.set(f"Copied “{picked[0]['name']}” to clipboard." if len(picked) == 1
-                            else f"Copied {len(picked)} system names to clipboard.")
-        self._confirm("Copied" if len(picked) == 1 else f"Copied {len(picked)} names")
+        self.clipboard_append("\n".join(names))
+        self.status_var.set(f"Copied “{names[0]}” to clipboard." if len(names) == 1
+                            else f"Copied {len(names)} system names to clipboard.")
+        self._confirm("Copied" if len(names) == 1 else f"Copied {len(names)} names")
 
     def copy_trip(self) -> None:
-        picked = [(i, self.hits[i]) for i in self.tree.selection() if i in self.hits]
+        # Once per system, as several worlds can share one.
+        picked = list({self.hits[i]["name"]: (i, self.hits[i])
+                       for i in self.tree.selection() if i in self.hits}.values())
         stops = [(i, (h["x"], h["y"], h["z"])) for i, h in picked if "x" in h]
         if len(stops) < 2:
             self.copy_names()
@@ -690,20 +787,21 @@ class ExplorePage(ttk.Frame):
             done = "Unmarked"
         else:
             for i in picked:
-                self.visited.setdefault(i, {"name": self.hits[i]["name"], "at": time.time()})
+                self.visited.setdefault(i, {"name": self._label(self.hits[i]),
+                                            "at": time.time()})
             done = "Marked"
         if not self._save_visited():
             return
         self._refill()
         self._map_changed()
-        what = f"“{self.hits[picked[0]]['name']}”" if len(picked) == 1 \
-            else f"{len(picked)} systems"
+        what = f"“{self._label(self.hits[picked[0]])}”" if len(picked) == 1 \
+            else f"{len(picked)} {self.THING[1]}"
         self.status_var.set(f"{done} {what} as visited." if done == "Marked"
                             else f"{done} {what}.")
 
     def _save_visited(self) -> bool:
         try:
-            state.save_visited(self.visited)
+            state.save_visited(self.visited, self.VISITED_FILE)
             return True
         except OSError as exc:
             self.status_var.set(f"Couldn't save the visited marks: {exc}")
@@ -714,16 +812,17 @@ class ExplorePage(ttk.Frame):
         one in the list not yet visited, ready for the galaxy map."""
         picked = [i for i in self.tree.selection() if i in self.hits]
         if len(picked) != 1:
-            self.status_var.set("Select the one system you've just visited.")
+            self.status_var.set(f"Select the one {self.THING[0]} you've just visited.")
             return
         here = picked[0]
-        self.visited.setdefault(here, {"name": self.hits[here]["name"], "at": time.time()})
+        self.visited.setdefault(here, {"name": self._label(self.hits[here]),
+                                       "at": time.time()})
         if not self._save_visited():
             return
-        nxt = nearest_unvisited(self._right_size(), here, set(self.visited) | self.reported)
+        nxt = nearest_unvisited(self._filtered(), here, set(self.visited) | self.reported)
         self._refill()
         self._map_changed()
-        done = f"Marked “{self.hits[here]['name']}” as visited."
+        done = f"Marked “{self._label(self.hits[here])}” as visited."
         if nxt is None:
             self.status_var.set(done + " That was the last one in this list.")
             self._confirm("Visited. That was the last one in this list.")
@@ -735,6 +834,11 @@ class ExplorePage(ttk.Frame):
         name = self.hits[iid]["name"]
         self.clipboard_clear()
         self.clipboard_append(name)
+        if name == self.hits[here]["name"]:
+            self.status_var.set(f"{done} Next: “{self._label(self.hits[iid])}”, in the same "
+                                f"system.")
+            self._confirm("Next one is in the same system")
+            return
         self.status_var.set(f"{done} Next: “{name}”, {ly:.1f} LY away, copied to clipboard.")
         self._confirm(f"Copied, {ly:.1f} LY away")
 
@@ -744,7 +848,7 @@ class ExplorePage(ttk.Frame):
             return
         if not messagebox.askyesno(
                 "Clear visited",
-                f"Remove the visited mark from all {n} system{'s' if n != 1 else ''}, "
+                f"Remove the visited mark from all {n} {self.THING[n != 1]}, "
                 f"including ones from earlier searches?", parent=self):
             return
         self.visited = {}
@@ -768,7 +872,7 @@ class ExplorePage(ttk.Frame):
         self.cancel_btn.configure(state="normal")
         self.progress.configure(mode="indeterminate")
         self.progress.start(15)
-        self.status_var.set(f"Checking {len(ids)} system{'s' if len(ids) != 1 else ''} "
+        self.status_var.set(f"Checking {len(ids)} {self.THING[len(ids) != 1]} "
                             f"on Spansh…")
         self._worker = threading.Thread(target=self._check, daemon=True,
                                         args=(ids, self._cancel))
@@ -777,7 +881,7 @@ class ExplorePage(ttk.Frame):
 
     def _check(self, ids: list[str], cancel: threading.Event) -> None:
         try:
-            found = spansh.lookup_systems([int(i) for i in ids], cancel)
+            found = self._look_up([int(i) for i in ids], cancel)
             self._q.put(("checked", ids, found, cancel.is_set()))
         except spansh.SpanshError as exc:
             self._q.put(("error", str(exc)))
@@ -796,11 +900,11 @@ class ExplorePage(ttk.Frame):
                 continue
             if now.get("updated_at"):
                 hit["updated_at"] = now["updated_at"]
-            if spansh.is_unreported(now):
+            if self._unreported(now):
                 self.reported.discard(i)
             else:
                 if i not in self.reported:
-                    newly.append(hit["name"])
+                    newly.append(self._label(hit))
                 self.reported.add(i)
         self._refill()
         self._map_changed()
@@ -810,7 +914,7 @@ class ExplorePage(ttk.Frame):
             self.status_var.set("Still unreported." if len(ids) == 1
                                 else f"All {len(ids)} are still unreported.")
         elif len(ids) == 1:
-            self.status_var.set(f"“{self.hits[ids[0]]['name']}” has been reported since "
+            self.status_var.set(f"“{self._label(self.hits[ids[0]])}” has been reported since "
                                 f"your search: someone got there first.")
         else:
             self.status_var.set(f"{gone} of {len(ids)} have been reported since your "
@@ -827,7 +931,7 @@ class ExplorePage(ttk.Frame):
                 "ref_xyz": list(self._ref_xyz) if self._ref_xyz else None,
                 "hits": list(self.hits.values()), "reported": sorted(self.reported),
                 "sort": list(self._sort), "selected": list(self.tree.selection()),
-                "hide_visited": self.hide_visited_var.get(), "size": self.size_var.get()}
+                "hide_visited": self.hide_visited_var.get(), **self._filter_settings()}
 
     def restore(self, data) -> None:
         if not isinstance(data, dict) or self.busy():
@@ -842,6 +946,7 @@ class ExplorePage(ttk.Frame):
             ref = data.get("ref_xyz")
             ref_xyz = (float(ref[0]), float(ref[1]), float(ref[2])) if ref else None
             searched_at = float(data.get("searched_at") or 0)
+            self._restore_query(q, query)
         except (KeyError, IndexError, TypeError, ValueError):
             return
         if not hits:
@@ -850,11 +955,10 @@ class ExplorePage(ttk.Frame):
         self._searched_at = searched_at
         self.reported = {str(i) for i in data.get("reported") or []} & set(hits)
         sort = data.get("sort")
-        if isinstance(sort, list) and len(sort) == 2 and sort[0] in COLUMNS:
+        if isinstance(sort, list) and len(sort) == 2 and sort[0] in self.COLUMNS:
             self._sort = (sort[0], bool(sort[1]))
         self.hide_visited_var.set(bool(data.get("hide_visited")))
-        if data.get("size") in list(SIZE_CHOICES):
-            self.size_var.set(data["size"])
+        self._restore_filter(data)
         self.ref_var.set(query["reference"])
         self.radius_var.set(f"{query['radius']:g}")
         self.max_var.set(str(query["max"]))
@@ -866,14 +970,15 @@ class ExplorePage(ttk.Frame):
             self.tree.see(keep[0])
         self._on_select()
         self._update_summary()
+        self._searched()
         when = f" from {state.age_text(searched_at)}" if searched_at else ""
-        self.status_var.set(f"Reopened your last search{when}. Use Check again on a system "
+        self.status_var.set(f"Reopened your last search{when}. Use Check again on a {self.THING[0]} "
                             f"before you fly there.")
 
     def open_spansh(self) -> None:
         picked = self._selected()
         if picked:
-            webbrowser.open(f"https://spansh.co.uk/system/{picked[0]['id64']}")
+            webbrowser.open(self._url(picked[0]))
         else:
             self.status_var.set("Select a system first.")
 
@@ -883,28 +988,28 @@ class ExplorePage(ttk.Frame):
             self.status_var.set("Nothing to export yet: run a search first.")
             return
         q = self._query
-        default = export.file_name(["EDCS unreported", q.get("reference", ""),
+        default = export.file_name([f"EDCS {self.LISTED[1]}", q.get("reference", ""),
                                     f"{q.get('radius', 0):g} LY", time.strftime("%Y-%m-%d")])
         path = filedialog.asksaveasfilename(
-            parent=self, title="Export unreported systems", initialfile=default,
+            parent=self, title=f"Export {self.LISTED[1]}", initialfile=default,
             initialdir=self._export_dir or os.path.expanduser("~"), defaultextension=".csv",
             filetypes=[("CSV (Excel, Google Sheets)", "*.csv"), ("All files", "*")])
         if not path:
             return
-        rows = [row_values(self.hits[i]) for i in iids]
+        rows = [self._row(self.hits[i]) for i in iids]
         stamp = "%Y-%m-%d %H:%M"
-        settings = [("Search", "Unreported systems"),
+        settings = [("Search", self.LISTED[1][:1].upper() + self.LISTED[1][1:]),
                     ("Reference system", q.get("reference", "")),
                     ("Radius LY", f"{q.get('radius', 0):g}"),
-                    ("Star size", self.size_var.get()),
+                    *self._export_settings(),
                     ("Searched", time.strftime(stamp, time.localtime(self._searched_at))),
                     ("Exported", time.strftime(stamp)),
                     ("EDCS version", version.VERSION)]
         try:
-            export.write_csv(path, [t for t, _w, _a in COLUMNS.values()], rows,
+            export.write_csv(path, [t for t, _w, _a in self.COLUMNS.values()], rows,
                              [[] for _ in rows], settings)
         except OSError as exc:
             messagebox.showerror("Export failed", str(exc), parent=self)
             return
         self._export_dir = os.path.dirname(path)
-        self.status_var.set(f"Exported {len(rows)} systems to {os.path.basename(path)}.")
+        self.status_var.set(f"Exported {len(rows)} {self.THING[len(rows) != 1]} to {os.path.basename(path)}.")

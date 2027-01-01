@@ -145,21 +145,22 @@ def save_flags(flags: dict[str, dict]) -> None:
 # ----------------------------------------------------------------- visited --
 # Unreported systems the player has marked as visited on the Exploration
 # page. Stored only on this computer, keyed by id64 as a string, so they stay
-# marked in every later search.
-def visited_path() -> str:
-    return os.path.join(config_dir(), "visited.json")
+# marked in every later search. The Exobiology page keeps its worlds the same
+# way in a file of its own.
+def visited_path(name: str = "visited") -> str:
+    return os.path.join(config_dir(), f"{name}.json")
 
 
-def load_visited() -> dict[str, dict]:
-    data = _read_json(visited_path()) or {}
+def load_visited(name: str = "visited") -> dict[str, dict]:
+    data = _read_json(visited_path(name)) or {}
     systems = data.get("systems")
     if not isinstance(systems, dict):
         return {}
     return {k: v for k, v in systems.items() if isinstance(v, dict)}
 
 
-def save_visited(visited: dict[str, dict]) -> None:
-    _write_json(visited_path(), stamp({"systems": visited, "saved_at": time.time()}))
+def save_visited(visited: dict[str, dict], name: str = "visited") -> None:
+    _write_json(visited_path(name), stamp({"systems": visited, "saved_at": time.time()}))
 
 
 def watch_path() -> str:
