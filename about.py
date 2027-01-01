@@ -102,10 +102,18 @@ class AboutDialog(tk.Toplevel):
             ttk.Label(card, text=text, style=style, wraplength=460,
                       justify="left").pack(anchor="w", pady=(pad, 0))
 
-        ttk.Label(card, text=f"{version.APP_NAME} {version.VERSION}",
+        top = ttk.Frame(card, style="Card.TFrame")
+        top.pack(anchor="w")
+        self._logo = theme.picture(self, "logo.png")
+        if self._logo:
+            ttk.Label(top, image=self._logo, style="Card.TLabel").pack(side="left",
+                                                                      padx=(0, 16))
+        names = ttk.Frame(top, style="Card.TFrame")
+        names.pack(side="left")
+        ttk.Label(names, text=f"{version.APP_NAME} {version.VERSION}",
                   style="Card.TLabel", font=("TkDefaultFont", 14, "bold"),
                   foreground=theme.ACCENT).pack(anchor="w")
-        label(version.APP_FULL_NAME, "CardMuted.TLabel")
+        ttk.Label(names, text=version.APP_FULL_NAME, style="CardMuted.TLabel").pack(anchor="w")
         label("Copyright (C) 2026 BEASTbaT", pad=10)
         label("EDCS is free software: you can redistribute it and/or modify it under "
               "the GNU General Public License, version 3 or (at your option) any later "
@@ -142,7 +150,9 @@ class AboutDialog(tk.Toplevel):
                 ("Privacy policy", lambda: webbrowser.open(PRIVACY_URL))):
             ttk.Button(links, text=text, style="Small.TButton",
                        command=action).pack(side="left", padx=(0, 6))
+        self._cup = theme.picture(self, "kofi.png")
         ttk.Button(links, text="Support EDCS", style="SmallAccent.TButton",
+                   image=self._cup or "", compound="left",
                    command=lambda: webbrowser.open(SUPPORT_URL)).pack(side="left")
 
         label("Elite Dangerous is a trademark of Frontier Developments plc. EDCS is a "

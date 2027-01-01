@@ -302,13 +302,9 @@ class App(tk.Tk):
         return "break"
 
     def _set_icon(self) -> None:
-        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(base, "assets", "edcs.png")
-        try:
-            self._icon = tk.PhotoImage(file=path)
+        self._icon = theme.picture(self, "edcs.png")
+        if self._icon:
             self.iconphoto(True, self._icon)
-        except (tk.TclError, OSError):
-            pass  # no icon is fine
 
     # ------------------------------------------------------------- layout --
     def _build_header(self) -> None:
@@ -318,6 +314,9 @@ class App(tk.Tk):
         left.pack(side="left")
         title = ttk.Frame(left)
         title.pack(anchor="w")
+        self._logo = theme.picture(self, "logo_small.png")
+        if self._logo:
+            ttk.Label(title, image=self._logo).pack(side="left", padx=(0, 10))
         ttk.Label(title, text=version.APP_NAME, style="Title.TLabel").pack(side="left")
         # Switches the page below the header: colonisation or exploration.
         self.page_btn = ttk.Menubutton(title, style="Small.TMenubutton", width=0)

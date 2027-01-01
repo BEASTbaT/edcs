@@ -5,6 +5,8 @@ accent, and colour reserved for meaning (good / warn / bad / info)."""
 
 from __future__ import annotations
 
+import os
+import sys
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import font as tkfont
@@ -51,6 +53,16 @@ class Fonts:
 
 def _pick(available: set[str], preferred: list[str], fallback: str) -> str:
     return next((f for f in preferred if f in available), fallback)
+
+
+def picture(master, name: str) -> tk.PhotoImage | None:
+    """A picture from the assets folder, or None if it can't be read: the app
+    works without it. Keep a reference, or Tk drops it."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    try:
+        return tk.PhotoImage(master=master, file=os.path.join(base, "assets", name))
+    except tk.TclError:
+        return None
 
 
 def apply(root: tk.Tk) -> Fonts:
