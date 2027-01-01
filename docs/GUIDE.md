@@ -339,7 +339,7 @@ as a system you flagged unavailable.
 
 ## Exploration: unreported systems
 
-EDCS has a second page for explorers. Pick **Exploration** in the switcher
+The Unreported Systems Finder is EDCS's page for explorers. Pick **Exploration** in the switcher
 next to the EDCS title and it lists the systems near a reference that nobody
 running a tool like EDMC or EDDiscovery has reported arriving in. Spansh only
 knows them from routes plotted through them, so they have no known bodies at
@@ -373,7 +373,7 @@ Clicking a system on the map selects it in the list. A search returns up to
 1000 systems, which the map still turns smoothly on an average PC.
 
 Someone who doesn't run those tools may still have been there first, so check
-the galaxy map before you go. Switching pages keeps both pages' results, and
+the galaxy map before you go. Switching pages keeps every page's results, and
 EDCS opens on the page you used last, with your last exploration search still
 there.
 
@@ -442,11 +442,11 @@ You need Python 3.10 or newer with Tk, plus `requests`:
 
 ```bash
 pip install requests
-python3 app.py
+python3 src/app.py
 ```
 
 Run the tests with `python3 -m unittest discover tests`. To build locally,
-`./build_appimage.sh` makes the Linux AppImage and `./build_windows.sh`
+`./tools/build_appimage.sh` makes the Linux AppImage and `./tools/build_windows.sh`
 makes the Windows exe from Linux using Wine. Releases are built and published
-by GitHub Actions: bump `VERSION` in `version.py`, then run the **Release**
+by GitHub Actions: bump `VERSION` in `src/version.py`, then run the **Release**
 workflow.

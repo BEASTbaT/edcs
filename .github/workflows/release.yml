@@ -1,7 +1,7 @@
 # Publish a release that installed copies of EDCS will offer to update to.
 #
 # Run it from the Actions tab (or `gh workflow run release.yml -f notes="..."`)
-# after bumping VERSION in version.py. It builds and smoke-tests both platforms
+# after bumping VERSION in src/version.py. It builds and smoke-tests both platforms
 # through build.yml, then creates the release v<VERSION> with:
 #   EDCS-windows-x64.exe, EDCS-linux-x86_64.AppImage, SHA256SUMS
 # The asset names never change, so releases/latest/download/<name> links stay
@@ -35,9 +35,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(python3 -c "import version; print(version.VERSION)")
+          version=$(PYTHONPATH=src python3 -c "import version; print(version.VERSION)")
           if gh release view "v$version" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::v$version is already released. Bump VERSION in version.py first."
+            echo "::error::v$version is already released. Bump VERSION in src/version.py first."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

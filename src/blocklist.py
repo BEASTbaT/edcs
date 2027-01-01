@@ -5,7 +5,7 @@ in them: generation ships, listening posts, tourist beacons, crashed ships,
 abandoned settlements.
 
 None of these shows in Spansh's system records, so a daily job
-(make_blocklist.py, run by .github/workflows/blocklist.yml) builds the list
+(tools/make_blocklist.py, run by .github/workflows/blocklist.yml) builds the list
 from EDDN's signal archives and eddb2's place lists and publishes it as
 blocked_systems.json on the "blocklist" release. The app downloads it at
 start-up and every few hours, keeps the last good copy in its config folder,
@@ -17,11 +17,11 @@ from __future__ import annotations
 import datetime
 import json
 import os
-import sys
 import threading
 
 import requests
 
+import paths
 import version
 
 FILE = "blocked_systems.json"
@@ -43,8 +43,7 @@ _error = ""                 # why the last check failed, or ""
 
 
 def _bundled_path() -> str:
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, "assets", FILE)
+    return paths.bundled("assets", FILE)
 
 
 def _cached_path() -> str:

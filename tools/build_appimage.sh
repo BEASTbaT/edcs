@@ -10,13 +10,13 @@
 # to support: the AppImage needs a glibc at least as new as the build
 # machine's, which is why the release workflow uses Ubuntu 22.04.
 #
-#   PYTHON=python3.12 ./build_appimage.sh    # pick the interpreter
+#   PYTHON=python3.12 ./tools/build_appimage.sh    # pick the interpreter
 
 set -euo pipefail
 
 APP_NAME="EDCS"
 ASSET="EDCS-linux-x86_64.AppImage"
-HERE="$(cd "$(dirname "$0")" && pwd)"
+HERE="$(cd "$(dirname "$0")/.." && pwd)"   # the repo
 PYTHON="${PYTHON:-python3}"
 BUILD="$HERE/build/appimage"
 TOOL="$HERE/build/appimagetool-x86_64.AppImage"
@@ -32,7 +32,7 @@ mkdir -p "$BUILD" dist
 "$BUILD/venv/bin/python" -m pip install --disable-pip-version-check -q pyinstaller requests
 
 echo ">> Collecting licences"
-"$BUILD/venv/bin/python" make_notices.py "$BUILD/THIRD-PARTY-LICENSES.txt"
+"$BUILD/venv/bin/python" tools/make_notices.py "$BUILD/THIRD-PARTY-LICENSES.txt"
 
 echo ">> Bundling with PyInstaller"
 "$BUILD/venv/bin/python" -m PyInstaller --noconfirm --clean --onedir --windowed \
@@ -40,7 +40,7 @@ echo ">> Bundling with PyInstaller"
     --add-data "$HERE/LICENSE:." --add-data "$HERE/NOTICE:." \
     --add-data "$BUILD/THIRD-PARTY-LICENSES.txt:." \
     --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD" \
-    app.py
+    src/app.py
 
 echo ">> Assembling AppDir"
 APPDIR="$BUILD/AppDir"

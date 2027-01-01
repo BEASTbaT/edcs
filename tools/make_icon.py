@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 """Makes every picture of the logo from branding/logo.png. Needs Pillow:
 
-    python3 assets/make_icon.py
+    python3 tools/make_icon.py
 
 The logo's dark grey disappears on a dark background, so the app and GitHub's
 dark theme get it in light grey, and the app icon sits on a dark tile, which

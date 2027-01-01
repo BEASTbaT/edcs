@@ -11,7 +11,7 @@ import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "tools")]
 
 import about  # noqa: E402
 import make_notices  # noqa: E402
@@ -27,9 +27,9 @@ class LicensingTest(unittest.TestCase):
         self.assertIn("Version 3, 29 June 2007", text)
 
     def test_every_source_file_has_a_licence_header(self):
-        files = (glob.glob(os.path.join(ROOT, "*.py")) + glob.glob(os.path.join(ROOT, "*.sh"))
-                 + glob.glob(os.path.join(ROOT, "tests", "*.py"))
-                 + glob.glob(os.path.join(ROOT, "assets", "*.py")))
+        files = [path for folder in ("src", "tools", "tests") for kind in ("*.py", "*.sh")
+                 for path in glob.glob(os.path.join(ROOT, folder, kind))]
+        self.assertGreater(len(files), 50)   # the folders are where we think
         missing = []
         for path in files:
             with open(path, encoding="utf-8") as fh:

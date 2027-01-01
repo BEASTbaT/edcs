@@ -6,7 +6,7 @@ Windows shows these details under Properties > Details, and antivirus tools
 treat an exe with a product name, publisher and version as less suspicious
 than a bare one. Values come from version.py so they follow each release.
 
-    python make_version_info.py build/version_info.txt
+    python tools/make_version_info.py build/version_info.txt
 """
 
 from __future__ import annotations
@@ -14,7 +14,9 @@ from __future__ import annotations
 import os
 import sys
 
-import version
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import version  # noqa: E402
 
 TEMPLATE = """\
 VSVersionInfo(

@@ -8,7 +8,7 @@ binary, so the build runs this, bundles the result, and the app shows it
 under About > Third-party licences. Run it with the same Python that builds
 the release, so the versions match:
 
-    python make_notices.py build/THIRD-PARTY-LICENSES.txt
+    python tools/make_notices.py build/THIRD-PARTY-LICENSES.txt
 """
 
 from __future__ import annotations
@@ -49,10 +49,10 @@ def _python() -> str:
 def _tcl_tk() -> str:
     """Tcl and Tk ask for their licence to be included verbatim; the texts
     are kept in licenses/ so every build carries them."""
-    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parts = []
     for name in ("Tcl", "Tk"):
-        text = _read(os.path.join(here, "licenses", f"{name.lower()}-license.terms"))
+        text = _read(os.path.join(root, "licenses", f"{name.lower()}-license.terms"))
         parts.append(f"--- {name} ---\n{(text or '').strip()}")
     return "\n\n".join(parts)
 

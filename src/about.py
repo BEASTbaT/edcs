@@ -10,7 +10,6 @@ and the start-up update check can be turned off.
 
 from __future__ import annotations
 
-import os
 import sys
 import tkinter as tk
 import webbrowser
@@ -18,6 +17,7 @@ from tkinter import ttk
 from typing import Callable
 
 import dumpcache
+import paths
 import theme
 import version
 
@@ -35,15 +35,9 @@ PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in
            "sends no personal data or game files, and has no analytics or tracking.")
 
 
-def bundled(name: str) -> str:
-    """Path of a file shipped with the app (inside a build, or the source tree)."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, name)
-
-
 def _read(name: str) -> str | None:
     try:
-        with open(bundled(name), encoding="utf-8", errors="replace") as fh:
+        with open(paths.bundled(name), encoding="utf-8", errors="replace") as fh:
             return fh.read()
     except OSError:
         return None
@@ -60,6 +54,7 @@ def third_party_text() -> str:
     if text:
         return text
     try:   # running from source: build the list from what's installed
+        sys.path.append(paths.bundled("tools"))
         import make_notices
         return make_notices.render()
     except Exception as exc:

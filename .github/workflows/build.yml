@@ -65,13 +65,13 @@ jobs:
           set -euo pipefail
           # Product name, publisher and version in the exe's properties, and
           # no UPX packing: both make antivirus tools less suspicious.
-          python make_version_info.py build/version_info.txt
-          python make_notices.py build/THIRD-PARTY-LICENSES.txt
+          python tools/make_version_info.py build/version_info.txt
+          python tools/make_notices.py build/THIRD-PARTY-LICENSES.txt
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx \
             --version-file build/version_info.txt \
             --add-data "LICENSE:." --add-data "NOTICE:." \
             --add-data "build/THIRD-PARTY-LICENSES.txt:." \
-            --name EDCS --icon assets/edcs.ico --add-data "assets:assets" app.py
+            --name EDCS --icon assets/edcs.ico --add-data "assets:assets" src/app.py
           mv dist/EDCS.exe dist/EDCS-windows-x64.exe
           ls -l dist
       # A --windowed exe has no console, so judge it by its exit code.
@@ -109,7 +109,7 @@ jobs:
       - name: Build the AppImage
         env:
           PYTHON: python
-        run: ./build_appimage.sh
+        run: ./tools/build_appimage.sh
       - name: Smoke test
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"

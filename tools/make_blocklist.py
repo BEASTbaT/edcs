@@ -55,7 +55,7 @@ expect if the site made no difference:
 
 The file also lists claims in progress that Spansh may not show (claims.py).
 
-    python make_blocklist.py OUT.json [--previous PREV.json] [--days 365]
+    python tools/make_blocklist.py OUT.json [--previous PREV.json] [--days 365]
                              [--cache DIR] [--cached-only]
 
 Without --previous it reads --days days of archives (about 20 MB each).
@@ -69,14 +69,17 @@ import datetime
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-import claims
-import features
-import version
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import claims  # noqa: E402
+import features  # noqa: E402
+import version  # noqa: E402
 
 FORMAT = 1
 API = "https://eddb2.io/api/v1/"

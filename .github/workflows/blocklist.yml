@@ -1,5 +1,5 @@
 # Rebuilds the blocked-systems list every day and publishes it on the
-# "blocklist" release, which the app downloads (blocklist.py). The release
+# "blocklist" release, which the app downloads (src/blocklist.py). The release
 # is a prerelease so the app's updater, which reads releases/latest, never
 # mistakes it for a new version.
 #
@@ -41,7 +41,7 @@ jobs:
       - name: Rebuild
         env:
           EDDB2_API_KEY: ${{ secrets.EDDB2_API_KEY }}
-        run: python make_blocklist.py blocked_systems.json --previous prev/blocked_systems.json --cache "$RUNNER_TEMP/eddn" --days 30
+        run: python tools/make_blocklist.py blocked_systems.json --previous prev/blocked_systems.json --cache "$RUNNER_TEMP/eddn" --days 30
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
