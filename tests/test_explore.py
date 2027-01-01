@@ -30,6 +30,21 @@ class SizeCodeTest(unittest.TestCase):
                          ["Sol", "0.0", "—", "—", "Visited"])
 
 
+class SizeFilterTest(unittest.TestCase):
+    def kept(self, choice):
+        names = ["Hyuqau HG-B a6-28", "Hyuqau HG-B b6-28", "Synuefe ZY-Z c16-8",
+                 "Kyloarph ZA-O d6-3032", "Col 285 Sector AB-C h12", "HIP 28916"]
+        smallest = explore.SIZE_CHOICES[choice]
+        return "".join(explore.size_code(n) or "-" for n in names
+                       if explore.big_enough({"name": n}, smallest))
+
+    def test_smaller_stars_are_left_out_and_named_systems_kept(self):
+        self.assertEqual(self.kept("Any"), "abcdh-")
+        self.assertEqual(self.kept("b or larger"), "bcdh-")
+        self.assertEqual(self.kept("d or larger"), "dh-")
+        self.assertEqual(self.kept("h only"), "h-")
+
+
 class NearestUnvisitedTest(unittest.TestCase):
     HITS = {"a": {"x": 0, "y": 0, "z": 0}, "b": {"x": 5, "y": 0, "z": 0},
             "c": {"x": 0, "y": 3, "z": 0}, "d": {"x": 1, "y": 0, "z": 0},

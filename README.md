@@ -340,10 +340,14 @@ to fly, setting out from the reference, so you can plot them in the galaxy
 map one after another. **Mark visited** greys out a system in the list and on
 the map and keeps it marked in later searches; **Hide visited** takes them out
 of sight and **Clear visited** removes every mark. When you arrive somewhere,
-**Visited, next** marks it and selects and copies the nearest system you
-haven't visited yet, ready to paste into the galaxy map. **Check again** asks Spansh about the selected systems once more,
-so you find out if someone has reported one since your search before you fly
-there.
+**Visited, next** marks it and selects and copies the nearest system in the
+list you haven't visited yet, ready to paste into the galaxy map.
+**Check again** asks Spansh about the selected systems once more, so you find
+out if someone has reported one since your search before you fly there.
+
+**Star size** leaves out the smaller stars: pick **c or larger**, say, and
+the list, the map and **Visited, next** skip every a and b. Systems with a
+proper name stay, because their name doesn't tell their star's size.
 
 The orange **Map** button draws the list the same way as the colonisation
 map: from above, or tilted with **3D view** to see what sits above or below.

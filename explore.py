@@ -57,8 +57,11 @@ NOTE_REPORTED = "Reported since"
 # How long the buttons' confirmation stays beside them.
 CONFIRM_MS = 6000
 
-NEXT_ORDER = ("“Visited, next” takes you to the nearest system you haven't visited, whichever "
-              "way the list is sorted, so each trip stays short.")
+NEXT_ORDER = ("“Visited, next” takes you to the nearest system in the list you haven't visited, "
+              "whichever way it's sorted, so each trip stays short.")
+
+# The star size filter: what the dropdown says, and the smallest letter shown.
+SIZE_CHOICES = {"Any": "", **{f"{c} or larger": c for c in "bcdefg"}, "h only": "h"}
 
 ABOUT = ("Systems nobody running a tool like EDMC or EDDiscovery has reported arriving in: "
          "Spansh only knows them from routes plotted through them. Someone without those "
@@ -69,6 +72,13 @@ def size_code(name: str) -> str:
     """The star size letter in a generated system name, or "" for a named one."""
     m = _SIZE_CODE.search(name or "")
     return m.group(1) if m else ""
+
+
+def big_enough(hit: dict, smallest: str) -> bool:
+    """Whether the main star is of size ``smallest`` or larger ("" for any).
+    A named system's size isn't known, so it always passes."""
+    code = size_code(hit.get("name") or "")
+    return not code or code >= smallest
 
 
 def heard_date(hit: dict) -> str:
@@ -223,6 +233,13 @@ class ExplorePage(ttk.Frame):
                                           variable=self.hide_visited_var,
                                           style="Small.TCheckbutton", command=self._refill)
         self.hide_check.pack(side="left", padx=(14, 0))
+        ttk.Label(top, text="Star size", style="CardMuted.TLabel").pack(side="left",
+                                                                        padx=(14, 6))
+        self.size_var = tk.StringVar(value="Any")
+        self.size_box = ttk.Combobox(top, textvariable=self.size_var, state="readonly",
+                                     values=list(SIZE_CHOICES), width=11)
+        self.size_box.pack(side="left")
+        self.size_box.bind("<<ComboboxSelected>>", lambda _e: self._on_size())
         # Shown while any system is marked visited.
         self.clear_btn = ttk.Button(top, text="Clear visited", style="Small.TButton",
                                     width=0, command=self.clear_visited)
@@ -411,6 +428,21 @@ class ExplorePage(ttk.Frame):
             self.notice.show("Search stopped" if cancelled else "Nothing to show",
                              self.status_var.get())
 
+    def _on_size(self) -> None:
+        self.size_box.selection_clear()
+        self._refill()
+
+    def _right_size(self) -> dict[str, dict]:
+        """The results the star size filter lets through."""
+        smallest = SIZE_CHOICES[self.size_var.get()]
+        return {i: h for i, h in self.hits.items() if big_enough(h, smallest)}
+
+    def _shown(self) -> dict[str, dict]:
+        """The results in the list: the right size, and not hidden as visited."""
+        hide = self.hide_visited_var.get()
+        return {i: h for i, h in self._right_size().items()
+                if not (hide and i in self.visited)}
+
     def _update_summary(self) -> None:
         if self.visited:
             self.clear_btn.pack(side="left", padx=(8, 0), after=self.hide_check)
@@ -421,13 +453,16 @@ class ExplorePage(ttk.Frame):
         if not n:
             self.summary_var.set("")
             return
-        parts = [f"{n} systems within {q['radius']:g} LY of {q['reference']}"]
+        shown = len(self._shown())
+        parts = [f"{n} systems" if shown == n else f"{shown} of {n} systems"]
         visited = sum(1 for i in self.hits if i in self.visited)
         if visited:
             parts.append(f"{visited} visited" + (" (hidden)" if self.hide_visited_var.get()
                                                  else ""))
         if self.reported:
             parts.append(f"{len(self.reported)} reported since")
+        # Last, as a small window cuts the end off and the search shows it too.
+        parts.append(f"within {q['radius']:g} LY of {q['reference']}")
         self.summary_var.set("  ·  ".join(parts))
 
     def _note(self, iid: str) -> str:
@@ -439,16 +474,24 @@ class ExplorePage(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         key, desc = self._sort
         col = list(COLUMNS).index(key)
-        hide = self.hide_visited_var.get()
 
         def sort_key(kv):
             v = row_values(kv[1], self._note(kv[0]))[col]
             return float(v) if key == "distance" else v.lower()
-        rows = [kv for kv in self.hits.items() if not (hide and kv[0] in self.visited)]
-        for i, (iid, h) in enumerate(sorted(rows, key=sort_key, reverse=desc)):
+        rows = sorted(self._shown().items(), key=sort_key, reverse=desc)
+        for i, (iid, h) in enumerate(rows):
             note = self._note(iid)
             tags = ("a" if i % 2 == 0 else "b",) + (("done",) if note else ())
             self.tree.insert("", "end", iid=iid, values=row_values(h, note), tags=tags)
+        if rows or not self.hits:
+            self.notice.hide()
+        elif self._right_size():
+            self.notice.show("All visited", "You've visited every system in this list. "
+                             "Untick Hide visited to see them.")
+        else:
+            self.notice.show("No stars that large", "Every system this search found has a "
+                             "smaller star. Pick a smaller star size, or search again with "
+                             "more results or a bigger radius.")
 
     def _refill(self) -> None:
         """Redraw the rows, keeping the selection."""
@@ -489,7 +532,7 @@ class ExplorePage(ttk.Frame):
             shown = [self.copy_btn, self.visit_btn, self.next_btn, self.check_btn,
                      self.spansh_btn]
             hint = ("Paste it into the galaxy map's search. Visited, next marks it and "
-                    "copies the nearest one you haven't visited.")
+                    "copies the nearest one in the list you haven't visited.")
         else:
             self.pick_var.set(f"{len(picked)} systems selected")
             self.copy_btn.configure(text="Copy names")
@@ -576,15 +619,14 @@ class ExplorePage(ttk.Frame):
             win.update_data(self._map_data())
 
     def _map_data(self) -> mapview.MapData:
-        hide = self.hide_visited_var.get()
+        shown = self._shown()
         points = [mapview.MapPoint(key=iid, name=h["name"], xyz=(h["x"], h["y"], h["z"]),
                                    style="dim" if self._note(iid) else "normal")
-                  for iid, h in self.hits.items()
-                  if "x" in h and not (hide and iid in self.visited)]
+                  for iid, h in shown.items() if "x" in h]
         ref = None
         if self._ref_xyz is not None:
             ref = mapview.Stop(self._query.get("reference", ""), self._ref_xyz, "start")
-        missing = sum(1 for h in self.hits.values() if "x" not in h)
+        missing = sum(1 for h in shown.values() if "x" not in h)
         return mapview.MapData(points=points, selected=list(self.tree.selection()),
                                reference=ref, missing_points=missing,
                                generation=self._generation)
@@ -669,7 +711,7 @@ class ExplorePage(ttk.Frame):
 
     def visited_next(self) -> None:
         """Mark the selected system visited, then select and copy the nearest
-        one not yet visited, ready for the galaxy map."""
+        one in the list not yet visited, ready for the galaxy map."""
         picked = [i for i in self.tree.selection() if i in self.hits]
         if len(picked) != 1:
             self.status_var.set("Select the one system you've just visited.")
@@ -678,7 +720,7 @@ class ExplorePage(ttk.Frame):
         self.visited.setdefault(here, {"name": self.hits[here]["name"], "at": time.time()})
         if not self._save_visited():
             return
-        nxt = nearest_unvisited(self.hits, here, set(self.visited) | self.reported)
+        nxt = nearest_unvisited(self._right_size(), here, set(self.visited) | self.reported)
         self._refill()
         self._map_changed()
         done = f"Marked “{self.hits[here]['name']}” as visited."
@@ -785,7 +827,7 @@ class ExplorePage(ttk.Frame):
                 "ref_xyz": list(self._ref_xyz) if self._ref_xyz else None,
                 "hits": list(self.hits.values()), "reported": sorted(self.reported),
                 "sort": list(self._sort), "selected": list(self.tree.selection()),
-                "hide_visited": self.hide_visited_var.get()}
+                "hide_visited": self.hide_visited_var.get(), "size": self.size_var.get()}
 
     def restore(self, data) -> None:
         if not isinstance(data, dict) or self.busy():
@@ -811,6 +853,8 @@ class ExplorePage(ttk.Frame):
         if isinstance(sort, list) and len(sort) == 2 and sort[0] in COLUMNS:
             self._sort = (sort[0], bool(sort[1]))
         self.hide_visited_var.set(bool(data.get("hide_visited")))
+        if data.get("size") in list(SIZE_CHOICES):
+            self.size_var.set(data["size"])
         self.ref_var.set(query["reference"])
         self.radius_var.set(f"{query['radius']:g}")
         self.max_var.set(str(query["max"]))
@@ -852,6 +896,7 @@ class ExplorePage(ttk.Frame):
         settings = [("Search", "Unreported systems"),
                     ("Reference system", q.get("reference", "")),
                     ("Radius LY", f"{q.get('radius', 0):g}"),
+                    ("Star size", self.size_var.get()),
                     ("Searched", time.strftime(stamp, time.localtime(self._searched_at))),
                     ("Exported", time.strftime(stamp)),
                     ("EDCS version", version.VERSION)]
