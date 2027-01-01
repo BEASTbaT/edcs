@@ -23,6 +23,7 @@ import version
 
 REPO_URL = f"https://github.com/{version.RELEASES_REPO}"
 PRIVACY_URL = f"{REPO_URL}#privacy-policy"
+SUPPORT_URL = "https://ko-fi.com/beastbat"
 
 PRIVACY = ("EDCS sends the searches you make to Spansh, re-checks the systems in "
            "your last session when you reopen it, downloads Raven Colonial's public "
@@ -141,6 +142,8 @@ class AboutDialog(tk.Toplevel):
                 ("Privacy policy", lambda: webbrowser.open(PRIVACY_URL))):
             ttk.Button(links, text=text, style="Small.TButton",
                        command=action).pack(side="left", padx=(0, 6))
+        ttk.Button(links, text="Support EDCS", style="SmallAccent.TButton",
+                   command=lambda: webbrowser.open(SUPPORT_URL)).pack(side="left")
 
         label("Elite Dangerous is a trademark of Frontier Developments plc. EDCS is a "
               "fan-made tool and isn't affiliated with or endorsed by Frontier "

@@ -428,9 +428,16 @@ game files. It only talks to three services:
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 Like any website, each sees your IP address and EDCS's version number. Links to
-Spansh, Inara, EDSM and Raven Colonial open in your browser only when you
-click them. Your settings, session and saved searches stay on your computer,
+Spansh, Inara, EDSM, Raven Colonial and Ko-fi open in your browser only when
+you click them. Your settings, session and saved searches stay on your computer,
 and so does a cache of system data from Spansh (see below).
+
+## Support EDCS
+
+EDCS is free, and every feature will stay that way. If it helped you find a
+good system and you'd like to say thanks, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/beastbat). Tips are entirely
+optional.
 
 ## License
 
